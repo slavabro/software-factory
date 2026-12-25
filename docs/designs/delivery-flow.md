@@ -77,7 +77,7 @@ did not hold to that, and the delivery flow, whose last agent step reviews the w
   The deny is generated from config into the agent's settings and verified by the sandbox check. A block that must edit
   them (`sync-docs` keeps skills true to the code) declares `edits_rules = true`; a change to a flow, a skill or the gate
   is made by its own path (a PR, `factory sdlc set --pr`), not as a side effect of building a feature, unless the approved
-  design names that file in its `## Scope` block (`designscope.allowed`): then the fence and `rulesguard` open exactly
+  design names that file in its Files table (`designscope.allowed`): then the fence and `rulesguard` open exactly
   the files it names, as it stood when the person approved it, and the brief before that approval lists them.
 - **A change to them is never docs-only for the merge gate**: a PR touching a protected path, **or moving a file out of one**,
   needs the gate whatever `[merge] docs_only` says.

@@ -302,8 +302,8 @@ def alert(key: str, word: str, html: str) -> str:
 
 
 def change_started(subject: str = "") -> str:
-    """A settings change whose settings.change run was still going when the page came back: it is started, not done,
-    and Runs shows its run. The one wording for every page that saves settings through a PR."""
+    """A settings change: its settings.change run is started, and opens the PR as it goes (a page never waits on a
+    run), so Runs shows it. The one wording for every page that saves settings through a PR."""
     lead = f"{e(subject)}: " if subject else ""
     return str(ui_detail.callout("running", f'{lead}the change runs now; its PR is opened in a moment '
                                  f'(<a href="/runs">Runs</a> shows its run); it applies once you merge it.',
@@ -606,10 +606,7 @@ def confirm_template_override(settings: EngineSettings, project_id: str, name: s
 
 
 def template_notice(args: dict[str, str]) -> str:
-    if not args.get("pr"):  # the settings.change run still going when the page came back
-        return change_started(args.get("name", ""))
-    return notice("running", "PR opened", f"{args.get('name', '')}: the override is opened as {args.get('pr', '')}; "
-                  "it applies once merged.")
+    return change_started(args.get("name", ""))
 
 
 def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...] | None, full: bool,
@@ -965,7 +962,8 @@ def build_rows(live: Live) -> str:
         elif server.may_stop:
             state = mark("drained") + ' <span class="note">nothing open on it; retired at the next upgrade</span>'
         elif server.settling:
-            state = mark("draining") + ' <span class="note">replaced moments ago; retired at the next upgrade</span>'
+            state = mark("draining") + (' <span class="note">replaced; retired at an upgrade once the server calls it '
+                                        'drained</span>')
         elif server.held_by_upkeep:
             state = mark("draining") + (' <span class="note">only the engine\'s upkeep is on it; it moves off at the '
                                         'next upgrade</span>')
@@ -979,7 +977,8 @@ def build_rows(live: Live) -> str:
             worker = e(f"worker polling (last {ago(time.time() - polled.timestamp())})" if polled else "no worker polling")
         items.append(f"<code>{e(b.build_id)}</code> {state}<div class=\"note\">from commit "
                      f"<code>{e(short(b.commit))}</code> · {worker}</div>")
-    return str(ui_detail.plain_list(items))
+    kept = ops.kept_words(snap.builds)
+    return (f"<p>{e(kept)}</p>" if kept else "") + str(ui_detail.plain_list(items))
 
 
 DEPLOY_WORDS = {"running": ("running", "Deploying"), "done": ("done", "Deployed"), "failed": ("failed", "Failed"),
@@ -1461,6 +1460,8 @@ def prompt_html(view: ops.FlowView, entry: dict[str, Any]) -> str:
         asked += "\n\n" + str(entry["instructions"])
     where = ("In the engine it is the session's whole prompt, with what started the run (an event's PR, branch …) "
              "added." if view.engine else "")
+    where += (" On a task, code hands it the task first, as a file: its fields, its design file, the ask and its "
+              "comments (the source <code>task</code>).")
     session = ("In your session, <code>/factory:run</code> runs it " +
                ("as a fresh subagent." if entry.get("runs") == "subagent" else "in your conversation.")
                if view.session else "")
@@ -1590,15 +1591,11 @@ def output_html(run_id: str, step: dict[str, Any]) -> str:
         parts.append(f"<p>Changed {e(str(outputs.tally_words(o['files'])))}{commit}.</p>{lists}")
     if o["kept"]:
         parts.append("<p>" + "".join(
-            ui_detail.artifact(f'{k["name"]} · {size_words(k["bytes"])}', kept_url(run_id, int(step["seq"]), k["name"]))
+            ui_detail.artifact(f'{k["name"]} · {ui_fmt.size(k["bytes"])}', kept_url(run_id, int(step["seq"]), k["name"]))
             for k in o["kept"]) + "</p>")
     if o["note"]:
         parts.append(f'<p class="note">{e(o["note"])}</p>')
     return f'<div>{"".join(parts)}</div>' if parts else '<p class="note">It changed and kept nothing.</p>'
-
-
-def size_words(n: int) -> str:
-    return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1024 * 1024 else f"{n / 1024 / 1024:.1f} MB"
 
 
 GROUP_WORDS = {"change": "The change", "code": "The code", "judgement": "Judgement and money"}
@@ -1984,8 +1981,17 @@ def run_picture(plan: ops.EntryPlan, steps: list[dict[str, Any]]) -> str:
     return str(ui.flowchart(flowgraph.nodes(plan.entries, plan.stages, plan.title_of), node_face, OUTCOME_WORDS))
 
 
+def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
+    """One row of what a step did around its work: a command and its exit, or the event its wait was for, when it
+    happened and how long after the engine heard it (runlog.WOKE)."""
+    if a["phase"] == runlog.WOKE:
+        return (f'<li>woke: <code>{e(a["name"])}</code> came {when(datetime.fromisoformat(a["ts"]), settings)} · '
+                f'heard {took(a["seconds"])} later</li>')
+    return f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'
+
+
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
-             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None) -> str:
+             plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None, heard: ops.Heard | None = None) -> str:
     by_id = {x["id"]: x for x in view.plan}
     acts: dict[int, list[dict[str, Any]]] = {}
     for a in actions_done:
@@ -1993,8 +1999,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     rows: list[Any] = []
     for s in run["steps"]:
         entry = by_id.get(s["step"], {"id": s["step"], "name": s["step"], "kind": "agent"})
-        did = "".join(f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'
-                      for a in acts.get(int(s["seq"]), []))
+        did = "".join(hook_line(a, settings) for a in acts.get(int(s["seq"]), []))
         attempt = "" if s["attempt"] == 1 else f' <span class="note">(attempt {s["attempt"]})</span>'
         did_html = f'<ul class="plain">{did}</ul>' if did else ""
         rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}', f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}', face(entry),
@@ -2025,6 +2030,10 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
         facts_.append(("Machine slept", f'{took(slept.slept)}{f" during {e(during)}" if during else ""} '
                                         f'<span class="note">(its work waited; awake {took(slept.awake)} of that '
                                         f'step{power})</span>'))
+    if heard is not None:  # a session at work: what its own record last said, and when; no bound of ours
+        overdue = (' <span class="note">(past the bound its own call declared: you are asked whether to stop it)'
+                   '</span>' if heard.overdue else "")
+        facts_.append(("Last heard", f'{took(heard.seconds)} ago: {e(heard.what)}{overdue}'))
     why = ui_detail.callout("failed", e(run["why"]), "Why it ended") if run.get("why") else ""
     because = f'<p class="note">Why it started: {e(run["started_because"])}</p>' if run.get("started_because") else ""
     steps = table([Col("#", num=True, phone=False), Col("Step", phone=False), Col("Kind"), Col("Started"),
@@ -2242,6 +2251,18 @@ BASE_HINT = ("Open a step for how it runs and what it asks. What it costs and it
              "see Projects.")
 
 
+def checked(view: ops.FlowView) -> str:
+    """What `factory sdlc check` says of the flow as merged, where the flow is managed: nothing when it says nothing."""
+    lines = [("Problem", x) for x in view.findings.get("errors", [])] + [("Warning", x) for x in
+                                                                          view.findings.get("warnings", [])]
+    if not lines:
+        return ""
+    items = ui_detail.plain_list(f"<strong>{word}:</strong> {e(text)}" for word, text in lines)
+    state = "failed" if view.findings.get("errors") else "degraded"
+    return str(ui_detail.callout(state, f"<code>factory sdlc check</code> says of this flow, as merged:{items}",
+                                 plural(len(lines), "finding")))
+
+
 def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[PR, ...]] | None, form: str = "",
               notice: str = "", scheduled: list[ops.FlowSchedule] | None = None, just_added: str = "",
               refused: tuple[str, str] | None = None, spend_read: Reading[Any] | None = None,
@@ -2286,7 +2307,7 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
                                  {x["id"]: x["name"] for x in view.plan}, goals[0], goals[1],
                                  lambda key: figures.behind_url(view.process, key, project=view.project_id),
                                  ops.FLOW_WINDOW_DAYS)
-    body = (notice + lede(f"{finding} {info(explain)}") + (as_of(spend_read) if spend_read else "")
+    body = (notice + lede(f"{finding} {info(explain)}") + checked(view) + (as_of(spend_read) if spend_read else "")
             + trigger_read_html(view) + times
             + flow_body(settings, view, prs, form, scheduled or [], just_added, refused))
     if form:
@@ -2298,9 +2319,10 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
 STEPS_EXAMPLE = "design-task, review-design:opus, approve, implement-feature:opus, verify"
 
 
-def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str], form: str,
+def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str], scripts: dict[str, str], form: str,
                values: dict[str, str] | None = None) -> str:
-    """Set up a flow from the repo's own skills: pick the order; the next page shows what it makes."""
+    """Set up a flow from the repo's own skills and the scripts it can run: pick the order; the next page shows what
+    it makes. What code can do is a script step, never an agent's (engineering rules §7)."""
     v = {"process": "feature-delivery", "name": "Feature delivery", "steps": "", **(values or {})}
     rows = [[f"<code>{e(name)}</code>", e(does)] for name, does in skills.items()]
     rows += [["<code>approve</code>", "You decide: approve, ask for changes (back to the first step) or reject."],
@@ -2308,16 +2330,20 @@ def setup_page(settings: EngineSettings, project_id: str, skills: dict[str, str]
                                       "agent step before it."],
              ["<code>open-pr</code>", "Pushes the run’s branch and opens its PR; added at the end when the list leaves "
                                        "it out."]]
+    rows += [[f"<code>{e(ref)}</code>", e(does)] for ref, does in scripts.items() if ref not in
+             ("factory:verify", "factory:open-pr")]  # those two are named above
     fields = [ui_form.field("Flow id", f'<input type="text" name="process" id="setup-process" value="{e(v["process"])}" '
                             'required pattern="[a-z][a-z0-9-]*">', for_id="setup-process"),
               ui_form.field("Name", f'<input type="text" name="name" id="setup-name" value="{e(v["name"])}" required>',
                             for_id="setup-name"),
               ui_form.field("Steps, in order", f'<input type="text" name="steps" id="setup-steps" value="{e(v["steps"])}" '
                             f'placeholder="{e(STEPS_EXAMPLE)}" required>', for_id="setup-steps", wide=True,
-                            help="A skill, or skill:model to run it on its own context with that model.")]
+                            help="A skill, or skill:model to run it on its own context with that model; a script by "
+                                 "its name (factory:skillcheck). A step code can do is a script: a skill is for "
+                                 "judgment.")]
     flow_form = ui_form.form_grid(fields, "/act/sdlc-init", hidden({"project": project_id, "form": form}),
                                   ui.actions('<button type="submit">Preview…</button>'))
-    body = (lede(f"A flow is the order {e(project_id)}’s work goes through, from its own skills. You choose the steps; "
+    body = (lede(f"A flow is the order {e(project_id)}’s work goes through, from its own skills and scripts. You choose the steps; "
                  "the next page shows what it makes, and confirming opens a PR in the repo.")
             + part("Your flow", flow_form)
             + part("What it can use", table([Col("Step", phone=False), Col("What it does")], rows)))
@@ -2333,8 +2359,10 @@ def confirm_setup(settings: EngineSettings, project_id: str, values: dict[str, s
                    else "Agent, in your conversation")
         elif step["block"] == "factory:approve":
             how = "You decide"
-        else:
+        elif step["block"] == "factory:verify":
             how = "Check: the repo’s [verify] commands"
+        else:
+            how = f"Script: code runs {step['block']}"
         rows.append([str(i), f'<strong>{e(step["id"])}</strong>', how])
     body = (f'<p>Set up <strong>{e(values["name"])}</strong> (<code>{e(values["process"])}</code>) in '
             f'<strong>{e(project_id)}</strong>:</p>'
@@ -2788,7 +2816,7 @@ def machine_load(report: dict[str, Any]) -> str:
                       if x)
     if not isinstance(load, (int, float)):
         return f'—<div class="note">{e(size or "size not reported")}</div>'
-    said = f"{load:.1f}" if load < 10 else f"{load:.0f}"
+    said = ui_fmt.figures(load)
     over = f' {mark("degraded", "Overloaded")}' if overloaded(report) else ""
     return f'{e(said)}{over}<div class="note">{e(size or "size not reported")}</div>'
 
@@ -2812,14 +2840,15 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
     rows, silent = [], []
     for m in machines:
         r = machine_report(m, now)
-        if r.read_at is None or r.stale(now):
+        unheard = r.read_at is None or r.stale(now)  # never reported, or silent: the state says so, not when
+        if unheard:
             silent.append(m)
         here = ' <span class="note">· the Desk runs here</span>' if m.id == settings.machine else ""
         roles = "".join(f'<div>{e(role.replace("-", " "))} <span class="note">{e(registry.ROLES[role])}</span></div>'
                         for role in m.roles) or '<span class="note">no role yet</span>'
         roles += change_machine(m, form) if form else ""
-        key, word, rank = machine_state(m, now)
-        reported = mark(key, word) if rank >= 2 else mark("done", ui_fmt.ago(r.age(now)))
+        key, word, _ = machine_state(m, now)
+        reported = mark(key, word) if unheard else mark("done", ui_fmt.ago(r.age(now)))
         remove = (confirm_button("fleet-remove", {"machine": m.id}, "Remove…", quiet=True)
                   if form and not m.control_plane else "")
         report = r.value or {}
@@ -3439,12 +3468,10 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
         replaced = replacements(rollouts)
         for j, r in enumerate(rollouts):
             history.append([when(datetime.fromisoformat(r.started), settings), release_named(p.project, r.version, labels),
-                            e(v.instance.key) if len(p.instances) > 1 else "",
+                            *([e(v.instance.key)] if len(p.instances) > 1 else []),
                             rollout_progress(r, p.project, labels, replaced.get(j, "")), took(r.took())])
     cols = [Col("Started"), Col("Release", phone=False)] + ([Col("Instance")] if len(p.instances) > 1 else []) + \
         [Col("Outcome"), Col("Took", num=True)]
-    if len(p.instances) == 1:
-        history = [[c for i, c in enumerate(row) if i != 2] for row in history]
     body += part("Rollouts", live_region("rollouts", readings.every(*reads),
                                          table(cols, history, empty_text="The record has no rollout yet.")))
     for i, env in enumerate(p.deploy.environments):

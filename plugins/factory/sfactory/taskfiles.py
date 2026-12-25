@@ -54,7 +54,6 @@ BLOCK_RE = re.compile(
     r"(<!-- tasks:begin (?P<section>[\w.-]+) -->\n)(?P<body>.*?)(<!-- tasks:end -->)", re.S
 )
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-ORDER_STEP = 10
 PARKED_MARK = "📐 "  # an open task whose design already sits in active/
 EMPTY_TABLE = "*None.*\n"
 
@@ -232,8 +231,7 @@ def must_have_front_matter(rel: Path) -> bool:
     """Every spec in backlog/ and closed/ is a task: top-level files and a folder's design.md."""
     for folder in (BACKLOG_DIR, CLOSED_DIR):
         if is_under(rel, folder):
-            depth = len(rel.parts) - len(folder.parts)
-            return depth == 1 or (depth == 2 and rel.name == "design.md")
+            return rel.parent == folder or (rel.parent.parent == folder and rel.name == "design.md")
     return False
 
 
@@ -459,7 +457,20 @@ def find_task(tasks: list[Task], task_id: str) -> Task:
 
 
 def next_order(tasks: list[Task], section: str) -> int:
-    return max((t.order or 0 for t in tasks if t.section == section), default=0) + ORDER_STEP
+    """The place after the last of `section`: ranks are dense integers, so nothing ever runs out of room."""
+    return max((t.order or 0 for t in tasks if t.section == section), default=0) + 1
+
+
+def make_room(tasks: list[Task], placed: Task, order: int, root: Path) -> None:
+    """Place `placed` at `order` in its section: if another task holds that place, it and every task after it move
+    down by one, each written once."""
+    others = [t for t in tasks if t.section == placed.section and t is not placed and t.order is not None]
+    if not any(t.order == order for t in others):
+        return
+    for t in others:
+        if t.order is not None and t.order >= order:
+            t.order += 1
+            write_task(t, root)
 
 
 def next_id(priority: int, root: Path, include_git: bool = True) -> str:
@@ -485,7 +496,7 @@ def cmd_new(
     if (
         bug and version != Section.INBOX
     ):  # a bug that makes a number wrong goes to the top of its version
-        order = min((t.order or 0 for t in tasks if t.section == version), default=0) - ORDER_STEP
+        order = min((t.order or 0 for t in tasks if t.section == version), default=0) - 1
     else:
         order = next_order(tasks, version)
     task = Task(
@@ -623,7 +634,7 @@ def cmd_close(task_id: str, reason: str, root: Path) -> list[Task]:
         t.status = Status.CLOSED
         t.reason = reason
         t.order = order
-        order += ORDER_STEP
+        order += 1
         write_task(t, root)
     _apply_move(task, closed, dst, root)
     return closed
@@ -647,6 +658,8 @@ def cmd_set(task_id: str, assignments: list[str], root: Path) -> Task:
             task.order = int(value)
         else:
             setattr(task, key, value or None)
+    if task.order is not None and "order" in pairs:
+        make_room(tasks, task, task.order, root)
     write_task(task, root)
     return task
 

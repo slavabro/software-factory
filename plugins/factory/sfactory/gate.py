@@ -12,13 +12,15 @@ When the change cannot be known (git cannot tell), every tier runs: a tier is ne
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from . import config as config_mod
-from . import lenses, runenv
+from . import causes, lenses, runenv
 
 
 def commands(cfg: config_mod.Config, changed: list[str] | None, every: bool = False,
@@ -48,13 +50,17 @@ def _touched(cfg: config_mod.Config, changed: list[str] | None, names: list[str]
 
 
 KEPT = "tiers.md"  # what a step that names its tiers keeps: which ran and how they ended, or why none did
-TAIL = 5  # lines of a command's output the record keeps: where a test or eval run says how many passed
 
 
-def record(cfg: config_mod.Config, changed: list[str] | None, names: list[str], results: list[dict]) -> str:
-    """The record of a step that ran the tiers `names` (`named`), for a later step and the person: per tier whether it
-    ran, each command's end (`results`: `flow.run_action`'s, by command) and the last lines it printed; a tier that did
-    not run, why. Results stop at the first failure: a command after it is "not reached"."""
+def record(cfg: config_mod.Config, changed: list[str] | None, names: list[str], results: list[dict], out: Path,
+           fold: Callable[[str], list[str]]) -> str:
+    """The record of a step that ran the tiers `names` (`named`), for a later step and the person: a view, with what it
+    shows kept whole in the step's folder `out`. Per tier whether it ran, each command's end (`results`:
+    `flow.run_action`'s, by command, each with its whole output's file) and, for one that failed, what `fold` takes
+    of its output (the first failure first); a tier's typed result (`result`), every case of it; a tier that did not
+    run, why. Results stop at the first failure: a command after it is "not reached"."""
+    from . import evalresult
+
     ran = {t.name for t in _touched(cfg, changed, names)}
     by = {r["name"]: r for r in results}
     lines = [f"Tiers asked for: {', '.join(names)}."]
@@ -73,10 +79,32 @@ def record(cfg: config_mod.Config, changed: list[str] | None, names: list[str], 
                 if got is None:
                     lines.append(f"  - `{command}`: not reached, an earlier command failed")
                     continue
-                end = "passed" if got["code"] == 0 else f"failed (exit {got['code']})"
-                lines.append(f"  - `{command}`: {end} in {got['seconds']:.0f} s")
-                lines += [f"    {line}" for line in got["tail"][-TAIL:] if line.strip()]
+                end = "passed" if got["code"] == 0 else f"failed ({causes.said(got['code'])})"
+                whole = Path(got["log"]) if got.get("log") else None
+                lines.append(f"  - `{command}`: {end} in {got['seconds']:.0f} s"
+                             + (f"; its whole output: {whole.name}" if whole else ""))
+                if got["code"] != 0 and whole is not None and not tier.result:
+                    with contextlib.suppress(OSError):
+                        lines += [f"    {line}" for line in fold(whole.read_text())]
+            if tier.result:
+                lines += _result(tier.result, out, evalresult)
     return "\n".join(lines) + "\n"
+
+
+def _result(name: str, out: Path, reader: Any) -> list[str]:
+    """A tier's typed result, as the record shows it: kept whole beside it, and every case of it read."""
+    path = out / name
+    if not path.exists():
+        return [f"  - its result: {name} was not written"]
+    got = reader.read(path)
+    if got is None:
+        return [f"  - its result: kept whole as {name}; its shape is not one the factory reads"]
+    return [f"  - its result, kept whole as {name}:", *(f"    {line}" if line else "" for line in reader.lines(got))]
+
+
+def unwritten(cfg: config_mod.Config, changed: list[str] | None, names: list[str], out: Path) -> list[str]:
+    """The typed results (`result`) of the tiers that ran which their commands did not write in the step's folder."""
+    return [t.result for t in _touched(cfg, changed, names) if t.result and not (out / t.result).exists()]
 
 
 def changed(cfg: config_mod.Config, branch: str) -> list[str] | None:

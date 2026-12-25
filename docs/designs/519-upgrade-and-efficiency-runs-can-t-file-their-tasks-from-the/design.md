@@ -24,22 +24,6 @@ files it with `create_once`. This does the same for these two flows: the agent k
 | 8 | `docs/factory-sdlc.md` | Modify | One sentence beside the gate's: agent steps keep tasks, `file-tasks` files them |
 | 9 | `tests/test_backlog.py` | Modify | Step tests and a shape test over every flow whose agent step names a task file |
 
-## Scope
-
-```toml
-files = [
-  "plugins/factory/sfactory/tasks/steps.py",
-  "plugins/factory/sdlc/blocks/task-file.toml",
-  "plugins/factory/sdlc/processes/upgrade.json",
-  "plugins/factory/sdlc/processes/efficiency.json",
-  "plugins/factory/skills/upgrade/SKILL.md",
-  "plugins/factory/skills/upgrade/references/playbook.md",
-  "plugins/factory/skills/efficiency/SKILL.md",
-  "docs/factory-sdlc.md",
-  "tests/test_backlog.py",
-]
-```
-
 ## Technical Design
 
 Root cause: an agent step's box cannot write the task store, and two skills still file from inside it. The class is

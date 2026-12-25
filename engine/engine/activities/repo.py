@@ -22,7 +22,6 @@ from engine.models import RunPaths, StepInput, StepResult
 
 NOT_OPTED_IN = steps.NOT_OPTED_IN
 HEARTBEAT_EVERY = 30.0
-RUN_PREFIX = 8  # a run's files and branch carry this much of its run ID
 
 
 @contextlib.asynccontextmanager

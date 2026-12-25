@@ -4,6 +4,7 @@ factory asks an agent for one. Run: python3 -m unittest discover -s tests"""
 import json
 import re
 import sys
+import shlex
 import unittest
 from pathlib import Path
 
@@ -55,6 +56,13 @@ class TheRule(unittest.TestCase):
                 with self.subTest(os_name, program=name):
                     self.assertTrue(suite.full_run(f"{before} pytest", []))
                     self.assertEqual(suite.full_run(f"{before} pytest a.py::t", []), "")
+
+    def test_a_run_is_found_however_deep_the_shells_it_is_given_to(self):
+        # each `sh -c` holds a shorter text than the one around it, so unwrapping ends without a count of levels
+        nested = "pytest"
+        for _ in range(5):
+            nested = f"sh -c {shlex.quote(nested)}"
+        self.assertTrue(suite.full_run(nested, GATE))
 
     def test_named_tests_checks_and_text_are_not(self):
         for command in ALLOWED:

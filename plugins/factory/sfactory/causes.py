@@ -31,6 +31,17 @@ RESUMED = "resumed"  # a step cause's mark: it ended interrupted or failed and a
 # script step as its `transient_exits` (sdlc.load_catalog), and merge and look end with it.
 TEMPFAIL = 75  # source: sysexits.h, EX_TEMPFAIL ("temporary failure, indicating something that is not really an error")
 
+# The end the factory gives a command it stopped at its time limit, told apart from every code a command ends with: an
+# exit status is 0 to 255, and a command a signal ended is minus the signal's number, so it is below minus every
+# signal's (the runner's own ends follow it down).
+TIMED_OUT = -signal.NSIG - 1
+
+
+def said(code: int) -> str:
+    """How a command ended, in words: `timed out` when the factory stopped it at its limit, else `exit N`."""
+    return "timed out" if code == TIMED_OUT else f"exit {code}"
+
+
 _WORLD_ROWS = (ENGINE, "transient")  # "transient": the world's class in rows written before it had its name
 
 

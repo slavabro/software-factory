@@ -637,6 +637,7 @@ class Tier:
     name: str
     when: list[str]  # path globs (`common/**`, `*.sql`) a change must touch for it to run
     commands: list[str]  # empty: the paths it declares need only the gate
+    result: str = ""  # the file its commands write in the step's folder ($FACTORY_OUT): its typed result, kept whole
 
 
 def _tiers(raw: object, path: Path) -> list[Tier]:
@@ -648,8 +649,8 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
         where = f"{path}: verify.tier #{n}"
         if not isinstance(body, dict):
             raise ConfigError(f"{where} must be a table")
-        if bad := sorted(set(body) - {"name", "when", "commands"}):
-            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: name, when, commands)")
+        if bad := sorted(set(body) - {"name", "when", "commands", "result"}):
+            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: name, when, commands, result)")
         name = body.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ConfigError(f"{where}.name must be text")
@@ -658,7 +659,11 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
             raise ConfigError(f"{where} ({name}).when must be a non-empty list of text")
         if not isinstance(commands, list) or not all(isinstance(v, str) and v.strip() for v in commands):
             raise ConfigError(f"{where} ({name}).commands must be a list of text (empty: its paths need only the gate)")
-        out.append(Tier(name, list(body["when"]), list(body["commands"])))
+        result = body.get("result", "")
+        if not isinstance(result, str) or (result and (Path(result).name != result or result in (".", ".."))):
+            raise ConfigError(f"{where} ({name}).result must be a file name: the file its commands write in the step's "
+                              "folder ($FACTORY_OUT)")
+        out.append(Tier(name, list(body["when"]), list(body["commands"]), result))
     if len({t.name for t in out}) != len(out):
         raise ConfigError(f"{path}: verify.tier names must be distinct")
     return out

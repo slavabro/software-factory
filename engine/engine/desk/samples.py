@@ -148,7 +148,9 @@ def setup() -> str:
     """Setting up a new flow from the repo's own skills: the form, then what it can use."""
     skills = {"design-task": "Designs a task by key.", "implement-feature": "Builds an approved design.",
               "review-code": "Reviews a branch's diff."}
-    return pages.setup_page(settings(), PROJECT, skills, TOKEN)
+    scripts = {"factory:skillcheck": "Lints the repo's skills, commands, subagents and CLAUDE.md files.",
+               "factory:verify": "Runs the project's [verify] commands."}
+    return pages.setup_page(settings(), PROJECT, skills, scripts, TOKEN)
 
 
 def templates() -> str:

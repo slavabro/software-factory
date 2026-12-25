@@ -31,6 +31,7 @@ import statistics
 import subprocess
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatch
@@ -40,6 +41,7 @@ from . import identity
 from . import runner
 from . import sdlc, usage
 from .config import Config, Efficiency
+from .ui import fmt as ui_fmt
 
 # Where unattended runs keep their worktrees: `factory run` (runner.HOME) and the engine (engine/engine/settings.py).
 ENGINE_STATE = Path(os.environ.get("FACTORY_ENGINE_STATE", "~/.local/state/solo")).expanduser()
@@ -594,6 +596,7 @@ class Finding:
     when: str = ""
     sessions: list[str] = field(default_factory=list)
     items: list[str] = field(default_factory=list)  # the top paths / commands / categories behind it
+    seconds: float = 0.0  # machine time at stake: what the calls behind it took (0: not measured for this detector)
 
 
 def _when(ts: float) -> str:
@@ -614,16 +617,24 @@ def call_cost(s: Session, c: Call) -> tuple[int, float]:
     return tokens, t.usd * share + c.result_tokens * (write + read * later) / 1e6
 
 
-def _sum(s: Session, calls: list[Call]) -> tuple[int, float]:
-    tok = usd = 0.0
+def call_seconds(s: Session, c: Call) -> float:
+    """What a call took: from it to the next request after it (its result came back and was read), shared with the
+    calls the same request made; at least the `sleep` it ran."""
+    t = s.turns[c.turn]
+    after = s.turns[c.turn + 1].ts if c.turn + 1 < len(s.turns) else c.ts
+    return max(max(after - c.ts, 0.0) / max(t.n_tools, 1), c.sleep)
+
+
+def _sum(s: Session, calls: list[Call]) -> tuple[int, float, float]:
+    tok = usd = secs = 0.0
     for c in calls:
         a, b = call_cost(s, c)
-        tok, usd = tok + a, usd + b
-    return int(tok), usd
+        tok, usd, secs = tok + a, usd + b, secs + call_seconds(s, c)
+    return int(tok), usd, secs
 
 
 def _top(counter: Counter, n: int = 5, unit: str = "") -> list[str]:
-    return [f"{k} ({_tok(v)} {unit})" if unit else f"{k} ×{v}" for k, v in counter.most_common(n)]
+    return [f"{k} ({ui_fmt.tokens(v)} {unit})" if unit else f"{k} ×{v}" for k, v in counter.most_common(n)]
 
 
 class Scout:
@@ -644,13 +655,14 @@ class Scout:
             department=DIRECT):
         if not self.on(detector):
             return
-        tokens, usd = calls_or_cost
+        tokens, usd, *took = calls_or_cost
         if detector not in COUNTED and usd < self.lim("min_usd"):
             return
         self.findings.append(Finding(
             detector, s.repo if s else repo, s.department if s else department, s.id if s else "", round(usd, 2),
             int(tokens), count, what,
             _source(s) if s else "session", _when(s.start) if s else "", items=list(items or []),
+            seconds=round(took[0], 1) if took else 0.0,
         ))
 
     # -- per session
@@ -764,15 +776,15 @@ class Scout:
         if over:
             usd = sum((t.context - limit) * price(t.model)[4] / 1e6 for t in over)
             self.add(s, "long-context", (sum(t.context - limit for t in over), usd), len(over),
-                     f"{len(over)} requests carried over {int(limit // 1000)}k tokens of context "
-                     f"(peak {max(t.context for t in over) // 1000}k, {len(s.compactions)} compactions)")
+                     f"{len(over)} requests carried over {ui_fmt.tokens(limit)} tokens of context "
+                     f"(peak {ui_fmt.tokens(max(t.context for t in over))}, {len(s.compactions)} compactions)")
 
     def people(self, s: Session) -> None:
         prompted = [c for c in s.calls if c.prompted and c.name not in ASK_TOOLS]
         if len(prompted) >= self.lim("permission_prompts"):
             rejected = sum(c.rejected for c in prompted)
             what = Counter(f"{c.name}:{c.target}" if c.target else c.name for c in prompted)
-            self.add(s, "permission-prompts", (0, 0.0), len(prompted),
+            self.add(s, "permission-prompts", (0, 0.0, _sum(s, prompted)[2]), len(prompted),
                      f"{len(prompted)} tool calls waited for approval ({rejected} rejected)", _top(what))
         corrections = [p for p in s.prompts if p.correction or p.kind == "interrupt"]
         if corrections:
@@ -827,7 +839,7 @@ class Scout:
             usd = sum(extra * price(s.turns[0].model)[4] * len(s.turns) / 1e6 for s in group)
             skills = sum((s.skills for s in group), Counter())
             self.add(None, "base-context", (int(extra * sum(len(s.turns) for s in group)), usd), len(group),
-                     f"sessions start at {int(base) // 1000}k tokens of context (budget {int(limit) // 1000}k), "
+                     f"sessions start at {ui_fmt.tokens(base)} tokens of context (budget {ui_fmt.tokens(limit)}), "
                      f"carried by every request; skills and commands used over {len(group)} sessions listed",
                      _top(skills, 8) or ["no skill invoked"], repo=repo, department=owner)
 
@@ -875,7 +887,8 @@ class Scout:
                 branches = sorted({s.branch for s in cluster if s.branch})
                 f_before = len(self.findings)
                 owner = max(cluster, key=lambda s: s.usd + s.children_usd).department
-                self.add(None, "duplicate-effort", (0, sum(costs[1:])), len(cluster),
+                took = sorted((s.end - s.start for s in cluster), reverse=True)  # the time of all but the longest
+                self.add(None, "duplicate-effort", (0, sum(costs[1:]), sum(took[1:])), len(cluster),
                          f"{len(cluster)} sessions in {len({s.worktree for s in cluster})} worktrees worked the same "
                          f"files or branch ({', '.join(branches[:3]) or 'no branch'})",
                          sorted(shared)[:5], repo=repo, department=owner)
@@ -1147,10 +1160,6 @@ def scan(cfg: Config, since: str | None = None, all_repos: bool | None = None, p
 PER_DETECTOR = 3
 
 
-def _tok(n: float) -> str:
-    return f"{n / 1e6:.1f}M" if n >= 1e6 else (f"{n / 1e3:.0f}k" if n >= 1e3 else str(int(n)))
-
-
 def _cell(text: str) -> str:
     return text.replace("|", "/").replace("\n", " ")
 
@@ -1160,7 +1169,7 @@ def markdown(report: Report, top: int = 20) -> str:
         f"# Efficiency scan: {report.scope}, since {report.since} UTC",
         "",
         f"{report.sessions} sessions ({report.factory_runs} factory runs) and {report.subagents} subagents · "
-        f"${report.usd:,.2f} estimated · {_tok(report.tokens)} tokens · cache reads {report.cache_read_share:.0%} of input",
+        f"${report.usd:,.2f} estimated · {ui_fmt.tokens(report.tokens)} tokens · cache reads {report.cache_read_share:.0%} of input",
     ]
     if report.runtime_calls:
         out.append(f"Runtime: {report.runtime_calls} model calls, ${report.runtime_usd:,.2f}")
@@ -1177,7 +1186,7 @@ def markdown(report: Report, top: int = 20) -> str:
             "|---|---|---|---|---|---|---|---|---|---|"]
     for i, f in enumerate(priced[:top], 1):
         sess = short_id(f.session) if f.session else (", ".join(short_id(x) for x in f.sessions[:3]) or "all")
-        out.append(f"| {i} | {f.detector} | ${f.usd:,.2f} | {_tok(f.tokens)} | {f.project} | {f.department} | {sess} ({f.source}) | "
+        out.append(f"| {i} | {f.detector} | ${f.usd:,.2f} | {ui_fmt.tokens(f.tokens)} | {f.project} | {f.department} | {sess} ({f.source}) | "
                    f"{f.when} | {_cell(f.what)} | {_cell('; '.join(f.items[:4]))} |")
     if not priced:
         out.append("| — | nothing above the thresholds | | | | | | | | |")
@@ -1242,6 +1251,117 @@ def timeline(s: Session) -> list[dict]:
     return rows
 
 
+# The typical fix for each detector's pattern (the skill's table, kept here with the detectors it answers): the agent
+# confirms the cause from the worst session and states the exact fix.
+FIXES = {
+    "repeat-read": "pass the facts in the subagent brief; a skill line \"read once, keep the range\"",
+    "subagent-reread": "pass the facts in the subagent brief; a skill line \"read once, keep the range\"",
+    "big-read": "a skill or CLAUDE.md line to read ranges or `head`; a script that prints a summary",
+    "oversized-result": "a script that prints a summary; a quieter test or log flag",
+    "repeat-call": "a skill line (\"after a failure, change something or stop\"); a hook that blocks the identical retry",
+    "retry-unchanged": "a skill line (\"after a failure, change something or stop\"); a hook that blocks the identical retry",
+    "polling": "`gh pr checks --watch` / `gh run watch` or one wait script instead of sleep loops; an event wake",
+    "cache-rebuild": "compact or hand off earlier; avoid model switches mid-session",
+    "long-context": "compact or hand off earlier; split long sessions by task",
+    "subagent-overspawn": "batch small lookups into one agent; do the 2-file read inline",
+    "base-context": "trim or split the CLAUDE.md and skills that load every session (the skills review)",
+    "duplicate-effort": "one task, one worktree: check the task system before starting",
+    "permission-prompts": "allowlist the safe read-only commands (`[agent] extra_allowed_tools` or the repo's settings)",
+    "user-correction": "the rule that would have prevented it, where the session read its rules",
+    "runtime-*": "a prompt cache, a cheaper model tier for the job, a retry policy, or dropping the unused job",
+    "scan-error": "make the scan's source work again (the `[efficiency]` setting it names)",
+}
+
+
+# Where a detector's time is one of the classes the ruler's time-lost measure uses (`flowstats.lost`: failed,
+# repeated, no-op) or a dead wait (a person's approval, a sleep), its class; the rest is time that did the work, slower.
+LOST_CLASS = {
+    "repeat-read": "repeated", "subagent-reread": "repeated", "repeat-call": "repeated",
+    "duplicate-effort": "repeated", "retry-unchanged": "failed", "polling": "wait", "permission-prompts": "wait",
+}
+
+
+def fix_for(detector: str) -> str:
+    return FIXES.get(detector) or FIXES["runtime-*" if detector.startswith("runtime-") else "scan-error"]
+
+
+def patterns(report: Report, max_tasks: int, show: Callable[[str], str]) -> dict:
+    """The scan's findings as patterns, one per (department, detector): a fix removes a pattern, not one session's
+    symptom, and goes to the department that owns what it changes. Ranked by the machine time at stake (`seconds`),
+    then by how many sessions it recurs in: time lost is what the principal optimises, so its $ is shown beside and
+    never ranked by (a pattern with no time measured ranks by recurrence). The first `max_tasks` kept (`left` says how
+    many were not). Each carries its class of time lost (`LOST_CLASS`), its typical fix and the timeline of its worst
+    session (`show`). The rest are folded into `later`, each on a line with no timeline: none is cut, and the work
+    stays one timeline per kept pattern however many there are. A scan error is a pattern of its own. `outcome` is
+    `nothing` when there is none."""
+    groups: dict[tuple[str, str], list[Finding]] = {}
+    for f in report.findings:
+        groups.setdefault((f.department, f.detector), []).append(f)
+    made = []
+    for (department, detector), found in groups.items():
+        found.sort(key=lambda f: (-f.seconds, -f.count, -f.usd))
+        sessions = list(dict.fromkeys(s for f in found for s in ([f.session] if f.session else f.sessions)))
+        items = Counter(i for f in found for i in f.items)
+        made.append({"department": department, "detector": detector, "lost": LOST_CLASS.get(detector, ""),
+                     "seconds": round(sum(f.seconds for f in found), 1), "usd": round(sum(f.usd for f in found), 2),
+                     "count": sum(f.count for f in found), "sessions": sessions,
+                     "items": [i for i, _ in items.most_common()], "what": [f.what for f in found],
+                     "fix": fix_for(detector)})
+    made.sort(key=lambda p: (-p["seconds"], -len(p["sessions"]), -p["count"], p["department"], p["detector"]))
+    made += [{"department": "", "detector": "scan-error", "lost": "", "seconds": 0.0, "usd": 0.0, "count": 1,
+              "sessions": [], "items": [e],
+              "what": [e], "fix": fix_for("scan-error")} for e in report.errors]
+    kept = made[:max_tasks]
+    for p in kept:
+        p["worst"] = {"session": p["sessions"][0], "timeline": show(p["sessions"][0])} if p["sessions"] else None
+    return {"since": report.since, "scope": report.scope, "sessions": report.sessions, "usd": report.usd,
+            "patterns": kept, "left": len(made) - len(kept), "later": made[max_tasks:],
+            "outcome": "found" if kept else "nothing"}
+
+
+def _minutes(seconds: float) -> str:
+    from .ui import fmt  # the one formatter of a duration
+
+    return fmt.duration(seconds) if seconds else "not measured"
+
+
+def write_patterns(made: dict, out) -> str:
+    """patterns.json (for code) and patterns.md (for the agent) into `out`; the step's summary."""
+    out = Path(out)
+    (out / "patterns.json").write_text(json.dumps(made, indent=1) + "\n")
+    lines = ["# Efficiency patterns", "",
+             f"{made['scope']}, since {made['since']} UTC: {made['sessions']} sessions, ${made['usd']:,.2f} estimated. "
+             f"{len(made['patterns'])} patterns, ranked by the machine time at stake, then by how often they recur "
+             "($ beside each, not ranked by)"
+             + (f"; {made['left']} more left for the next run." if made["left"] else ".")]
+    for n, p in enumerate(made["patterns"], 1):
+        lines += ["", f"## {n}. {p['department'] or 'The scan'}: {p['detector']}", "",
+                  f"- Time at stake: {_minutes(p['seconds'])}" + (f" ({p['lost']})" if p["lost"] else "")
+                  + f" · ${p['usd']:,.2f} · {p['count']} times · {len(p['sessions'])} sessions",
+                  f"- Typical fix: {p['fix']}"]
+        lines += [f"- Behind it: {', '.join(p['items'])}"] if p["items"] else []
+        lines += [f"- {w}" for w in p["what"]]
+        if p.get("worst"):
+            lines += ["", f"Worst session `{p['worst']['session']}`:", "", "```", p["worst"]["timeline"], "```"]
+    if made.get("later"):
+        lines += ["", "## Left for the next run", ""]
+        lines += [f"- {p['department'] or 'The scan'}: {p['detector']} · {_minutes(p['seconds'])} · ${p['usd']:,.2f} · "
+                  f"{len(p['sessions'])} sessions" for p in made["later"]]
+    (out / "patterns.md").write_text("\n".join(lines) + "\n")
+    return f"{len(made['patterns'])} pattern{'s' if len(made['patterns']) != 1 else ''} to fix" + (
+        f", {made['left']} left for the next run" if made["left"] else "")
+
+
+def session_for_show(cfg: Config, session: str) -> Session | None:
+    """One session as `factory efficiency show` reads it, placed and owned; None when it has no model requests."""
+    found = find_transcript(Path(cfg.efficiency.projects_dir).expanduser(), session)
+    s = read_session(str(found)) if found else None
+    if s is not None:
+        place(s)
+        s.department = department_of(s, Org([s.repo_root]))
+    return s
+
+
 def show_text(s: Session) -> str:
     head = (f"session {s.id} · {s.repo} · {s.department} · {s.origin}{' ' + s.capability if s.capability else ''} · branch {s.branch or '?'}"
             f" · {len(s.turns)} requests · ${s.usd:,.2f} · {len(s.compactions)} compactions · "
@@ -1249,7 +1369,7 @@ def show_text(s: Session) -> str:
     lines = [head, f"{'turn':>5}  {'when':16}  {'tool':12}  {'result':>7}  {'$':>7}  flags  target"]
     for r in timeline(s):
         flags = ("E" if r["error"] else "-") + ("P" if r["prompted"] else "-") + ("S" if r["sleep"] else "-")
-        lines.append(f"{r['turn']:>5}  {r['when']:16}  {r['tool'][:12]:12}  {_tok(r['result_tokens']):>7}  "
+        lines.append(f"{r['turn']:>5}  {r['when']:16}  {r['tool'][:12]:12}  {ui_fmt.tokens(r['result_tokens']):>7}  "
                      f"{r['usd']:>7.3f}  {flags:5}  {r['target']}{' [' + r['span'] + ']' if r['span'] else ''}")
     lines.append("flags: E = error, P = waited for approval, S = slept")
     return "\n".join(lines)

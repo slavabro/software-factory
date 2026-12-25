@@ -69,6 +69,17 @@ class TableTest(unittest.TestCase):
         self.assertEqual(api.encode(ops.Change("t", "desk", "spend", "x", 1, 2))["who"], "desk")
 
 
+class ScheduleNoteTest(unittest.TestCase):
+    def test_a_pause_keeps_the_persons_note_whole(self):
+        """Why a schedule is paused, in the person's words: kept as they wrote it, never cut at a count."""
+        said = "the staging database is being moved, " * 40
+        ctx = api.Ctx(mock.Mock(), "cli", lambda op: op(None))
+        with mock.patch.object(ops, "ci_projects", return_value=[(Path("/r"), "local/web")]), \
+                mock.patch.object(ops, "pause", lambda client, settings, sid, note, who: note):
+            got = api._schedule(True)(ctx, {"schedule": "schedule/local/web/flow-nightly", "note": f"  {said}  "})
+        self.assertEqual(got, said.strip())
+
+
 class JsonFieldsTest(unittest.TestCase):
     def test_a_json_body_becomes_fields_without_guessing(self):
         self.assertEqual(api.fields_of({"box-1": False, "box-2": True, "note": None, "n": 3, "s": "x"}),
@@ -121,6 +132,32 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(len([c for c in ops.read_actions(self.settings) if c.action == "spend"]), 1)
         self.assertEqual(self.call("POST", "/api/v1/machines/set", self.act, {"machine": "home-mbp"}, key="k-1")[0],
                          409)  # one key, one request
+
+    def test_a_run_read_names_each_steps_kept_files_and_one_reads_as_text(self):
+        """What a step kept (the tiers' per-case table, a result file) is read here, as the Desk's /kept shows it: by a
+        name the run's record lists, never a path."""
+        from engine.factory import outputs as factory_outputs, runlog as factory_runlog
+        run = factory_runlog.start("local/demo", "/tmp/demo", "fix")
+        factory_runlog.output_begin(run.id, 1, "verify", 1, "")
+        out = factory_outputs.folder(run.id, "verify", 1)
+        (out / "evals").mkdir(parents=True)
+        (out / "tiers.md").write_text("| case | result |\n|---|---|\n| a | pass |\n")
+        (out / "evals" / "aggregate-result.json").write_text('{"cases": []}')
+        factory_runlog.output_end(run.id, 1, kept=factory_outputs.kept(out))
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}", self.read)
+        self.assertEqual((status, [k["name"] for k in got["data"]["outputs"][0]["kept"]]),
+                         (200, ["evals/aggregate-result.json", "tiers.md"]))
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=tiers.md", self.read)
+        self.assertEqual((status, got["data"]["text"]), (200, "| case | result |\n|---|---|\n| a | pass |\n"))
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=evals/aggregate-result.json", self.read)
+        self.assertEqual(got["data"]["text"], '{"cases": []}')
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=tiers.md&offset=2&limit=1", self.read)
+        self.assertEqual((got["data"]["text"], got["data"]["lines"], got["data"]["next_offset"]),
+                         ("|---|---|\n", 3, 3))  # a page of it, and where the next one starts
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=tiers.md&offset=3", self.read)
+        self.assertEqual((got["data"]["text"], got["data"]["next_offset"]), ("| a | pass |\n", 0))  # 0: no more
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=../../runs.db", self.read)
+        self.assertEqual((status, got["error"]["code"]), (404, "not-found"))
 
     def test_a_preview_changes_nothing_and_the_table_describes_itself(self):
         status, _, out = self.call("POST", "/api/v1/engine/spend/on/preview", self.read, {})
