@@ -34,6 +34,7 @@ class World:
         self.turns: dict[str, int] = {}  # the feed's turns since each instance was asked
         self.reads: dict[str, int] = {}
         self.ended: list[RolloutProgress] = []
+        self.shown: list[dict[str, str]] = []  # what the rollout said it asked, at each of the feed's turns
         self.waited: list[int] = []  # the waves that said they wait for a yes (production_waits)
         self.bad, self.sick, self.paused, self.undone, self.unaskable = bad, sick, paused, undone, unaskable
         self.asks, self.soak, self.first_asks = asks, soak, first_asks
@@ -118,6 +119,12 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
             if (await handle.describe()).status != WorkflowExecutionStatus.RUNNING:
                 break
             await self.env.sleep(60)
+            try:
+                asked = (await handle.query(RolloutWorkflow.progress)).asked
+            except RPCError:
+                break
+            if asked and asked not in world.shown:
+                world.shown.append(asked)
             world.turn()
             try:
                 await handle.signal(RolloutWorkflow.look)
@@ -130,7 +137,10 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((got.outcome, got.reached), ("done", ["production/internal", "production/eu",
                                                                "production/us"]))
         self.assertEqual(world.asked, ["production/internal", "production/eu", "production/us"])
-        self.assertEqual(got.asked, {k: f"id-{k}" for k in world.asked})  # what the feed fetches by id if unlisted
+        # each wave's requests by id, shown while it runs (the feed reads one by id when its listing lost it)
+        self.assertEqual(world.shown, [{"production/internal": "id-production/internal"},
+                                       {"production/eu": "id-production/eu", "production/us": "id-production/us"}])
+        self.assertEqual(got.asked, {})
         self.assertGreater(world.turns["production/internal"], 30)  # the feed's turns went on through its soak
         self.assertEqual([p.outcome for p in world.ended], ["done"])  # logged how it ended
 

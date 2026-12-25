@@ -120,7 +120,9 @@ class EngineRecordTest(unittest.TestCase):
             self.deploy(f"{n:02d}" + "b" * 38, "3")
         got = RECORD.rollout(ROOT, "production/engine", first)
         self.assertEqual((got.id, got.outcome, got.version), (first, "deployed", "a" * 40))
-        self.assertEqual(RECORD.rollout(ROOT, "production/engine", self.deploy("c" * 40, None)).outcome, "running")
+        self.assertEqual(RECORD.rollout(ROOT, "production/engine", self.deploy("c" * 40, "1")).outcome, "failed")
+        self.assertEqual(RECORD.rollout(ROOT, "production/engine", self.deploy("a" * 40, "0")).outcome, "deployed")
+        self.assertEqual(RECORD.rollout(ROOT, "production/engine", first).outcome, "superseded")  # a newer one runs it
         self.assertIsNone(RECORD.rollout(ROOT, "production/engine", "20261201T000000Z"))
 
     def test_a_deploy_is_deployed_only_while_its_commit_is_what_runs(self):

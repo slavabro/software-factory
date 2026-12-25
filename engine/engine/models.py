@@ -321,3 +321,4 @@ class RolloutProgress(BaseModel):
     soak_minutes: int = 0
     says: str = ""  # why it ended, or what it waits for
     reached: list[str] = Field(default_factory=list)  # instances that run the release and stayed healthy
+    asked: dict[str, str] = Field(default_factory=dict)  # this wave's instances → their request's id in the record

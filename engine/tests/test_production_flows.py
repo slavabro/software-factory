@@ -198,6 +198,15 @@ class WatchTest(WithRecord):
     run is open; kept by the engine, so the next turn or a restart sends nothing twice, and what wasn't sent is sent
     again under the same id."""
 
+    def setUp(self):
+        super().setUp()
+
+        async def none(client: Any, project: str, environment: str) -> Any:
+            return None  # no rollout runs: none asked anything
+        patch = mock.patch.object(production, "rollout_run", none)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def turns(self, *views: list[Any], quiet: Any = None) -> list[list[str]]:
         state: dict[str, Any] = {}
         out = []
@@ -346,7 +355,7 @@ class WatchTest(WithRecord):
         with mock.patch.object(watch, "listening", return_value=set()), \
                 mock.patch.object(production, "rollout_run", running):
             self.record.kept["production/us"] = [failed(str(n)) for n in range(8)]
-            self.look(self.settings(), Engine())
+            self.look(settings, Engine())
         self.assertEqual(watch.held(settings, PROJECT, "production/us", "99").outcome, "deployed")
         self.assertEqual(watch.held(settings, PROJECT, "production/eu", "99").outcome, "none")  # not asked there
 
