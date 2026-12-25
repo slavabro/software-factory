@@ -647,7 +647,8 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
                          [("limits.window", "default", "31")])
         made = asyncio.run(ops.project_settings_save(None, self.s, PROJECT, {"limits.window": "31"}, who="desk"))  # type: ignore[arg-type]
         self.assertEqual(self.changed("factory/settings-run-1"), [".factory.toml"])
-        self.assertEqual(self.logged("settings-set"), [{"pr": made["url"], "workflow": made["workflow"]}])
+        self.assertEqual(self.logged("settings-set"), [made])  # the run, whose PR is its own to open
+        self.assertEqual(self.opened, "https://github.com/o/demo/pull/7")
         self.merged("factory/settings-run-1")
         now = {r["name"]: r for r in ops.project_settings(self.s, PROJECT)["settings"]}
         self.assertEqual((now["limits.window"]["value"], now["limits.window"]["written"]), (31, 31))
