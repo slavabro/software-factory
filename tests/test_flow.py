@@ -974,6 +974,26 @@ class InitTests(Base):
         self.assertTrue(any("block `skill:gone` not found (factory:<id>, repo:<id> or skill:<name>)" in err
                             for err in sdlc.check(config.load(repo)).errors))
 
+    def test_init_takes_script_blocks_so_code_does_what_code_can(self):
+        """Engineering rules §7: a step code can do is a script step, so a new flow is built from scripts as well as
+        from the repo's skills: the factory's own (`factory:<id>`) and the repo's (`repo:<id>`)."""
+        repo = bare_project(self.base)
+        self.assertEqual(flow.parse_steps("land, factory:skillcheck, repo:lint:opus"),
+                         [("land", ""), ("factory:skillcheck", ""), ("repo:lint", "opus")])
+        written = flow.init_flow(repo, "tidy", "Tidy", flow.parse_steps("land, factory:skillcheck"))
+        self.assertEqual(sdlc.check(config.load(repo)).errors, [])
+        entries = flow.plan(sdlc.load(config.load(repo)), "tidy")
+        self.assertEqual([(e["id"], e["kind"]) for e in entries],
+                         [("land", "agent"), ("skillcheck", "script"), ("open-pr", "script")])
+        self.assertTrue(written)
+        scripts = flow.script_blocks(sdlc.load(config.load(repo)))
+        self.assertEqual(scripts.get("factory:skillcheck"), sdlc.factory_blocks()["factory:skillcheck"].does)
+        self.assertNotIn("factory:approve", scripts)  # a person's decision is no script
+        for spec, needle in (("land, factory:skillcheck:opus", "takes no model"),
+                             ("land, factory:nope", "not a script block"), ("land, factory:approve", "not a script block")):
+            with self.subTest(spec=spec), self.assertRaisesRegex(flow.FlowError, needle):
+                flow.init_flow(repo, "other", "Other", flow.parse_steps(spec))
+
     def test_init_refuses_what_it_cant_build_and_leaves_nothing_behind(self):
         repo = bare_project(self.base)
         for spec, needle in (("design-task,nope", "not a skill of this repo"), ("land:gpt", "not a model"),

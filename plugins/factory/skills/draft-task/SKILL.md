@@ -39,6 +39,8 @@ happens today, so the description is true. Don't design or build the solution.
 - An ask to make a flow or a step faster, fail less or be sent back less is an optimisation task: put the figure, its
   baseline (from the flow's page in the Desk) and its target in the body's block, as
   [docs/tasks.md#a-task-that-moves-a-figure](../../../../docs/tasks.md#a-task-that-moves-a-figure) says.
+- An ask to add or change a flow or a step: the body says which steps need judgment (an agent) and which code can do
+  (a script or a before or after action, engineering rules §7).
 
 When the step runs again, the prompt says what the person asked you to change: change that, keep the rest.
 

@@ -1044,6 +1044,8 @@ class FlowView:
     default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
     trigger_read: str = ""  # the step a flow that decides at its trigger reads first (sdlc.trigger_read), "" none
     trigger_reads: TriggerReads | None = None  # what those reads found over the window; None: it reads none
+    findings: dict[str, list[str]] = field(default_factory=dict)  # what `factory sdlc check` says of the flow as merged
+    # (sdlc.flow_findings): errors, warnings
 
     def title_of(self, flow_id: str) -> str:
         return self.calls.get(flow_id, flow_id)
@@ -1187,6 +1189,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             review_sets = tuple((sid, r["name"], tuple(r["views"]), r["detail"])
                                 for sid, r in project.catalog.review_sets.items())
             review = {k: v for k, v in vars(project.cfg.review).items() if v}
+            findings = factory_sdlc.flow_findings(project.cfg, process) if root else {}  # the library has no checkout
             trigger_read = str((factory_sdlc.trigger_read(project, process) or {}).get("id", ""))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
@@ -1203,7 +1206,8 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
                     calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
                     trigger_read=trigger_read,
-                    trigger_reads=trigger_reads_figure(project_id, process) if trigger_read and not base else None)
+                    trigger_reads=trigger_reads_figure(project_id, process) if trigger_read and not base else None,
+                    findings=findings)
 
 
 def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:
@@ -2001,13 +2005,23 @@ def flow_skills(settings: EngineSettings, project_id: str) -> dict[str, str]:
     return found
 
 
+def flow_scripts(settings: EngineSettings, project_id: str) -> dict[str, str]:
+    """The script blocks a new flow can use on the repo's default branch (ref -> what it does): what code can do is a
+    script step, never an agent's (engineering rules §7)."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+        found: dict[str, str] = factory_flow.script_blocks(project)
+    return found
+
+
 def preview_flow(settings: EngineSettings, project_id: str, process: str, name: str,
                  steps: str) -> dict[str, Any]:
     """The process a step list would make, before anything is written."""
     try:
         parsed = factory_flow.parse_steps(steps)
         built: dict[str, Any] = factory_flow.build_process(process, name, parsed, flow_skills(settings, project_id),
-                                                           list(factory_sdlc.load_catalog().models))
+                                                           list(factory_sdlc.load_catalog().models),
+                                                           flow_scripts(settings, project_id))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     if process in schedules.read_committed(_sdlc_repo(settings, project_id)[0]).processes:
