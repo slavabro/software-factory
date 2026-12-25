@@ -553,6 +553,30 @@ class EngineInstallTest(unittest.TestCase):
             for t in askers:
                 t.join()
 
+    def test_a_deploy_is_refused_only_by_a_deploy_never_by_one_asking_and_with_no_time_of_its_own(self):
+        """Asking who deploys and taking the deploy lock pass one at a time through the gate, held by either only for
+        an instant: so a refusal means a deploy holds the lock, decided by the lock alone, with no waiting time."""
+        import inspect
+
+        self.assertFalse(hasattr(engine, "LOCK_PATIENCE"))
+        self.assertNotIn("timeout", inspect.signature(engine.newer_reads).parameters)  # its activity bounds it
+        self.assertNotIn("sleep", inspect.getsource(engine.deploy_lock))
+        engine.SHARE.mkdir(parents=True)
+        with engine.deploy_lock("upgrade"):
+            with self.assertRaises(SystemExit):  # the gate is free, the lock is held: refused at once
+                with engine.deploy_lock("upgrade"):
+                    pass
+            with engine.locks.held(engine.DEPLOY_GATE):  # a deploy's check waits out an asker in the gate
+                self.assertIsNotNone(engine.DEPLOY_GATE)
+        got: list[str | None] = []
+        with engine.locks.held(engine.DEPLOY_GATE):  # someone in the gate: the next one waits for them, then checks
+            asker = threading.Thread(target=lambda: got.append(engine.deploy_running()))
+            asker.start()
+            asker.join(0.3)
+            self.assertTrue(asker.is_alive())
+        asker.join()
+        self.assertEqual(got, [None])
+
     def test_start_and_stop_are_refused_while_a_deploy_runs(self):
         with engine.deploy_lock("upgrade"):
             for cmd in ("start", "stop"):
