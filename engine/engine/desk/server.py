@@ -793,7 +793,13 @@ class Desk:
             if run is None:
                 return Response(404, pages.error_page(settings, "Run", "no such run of this flow",
                                                       pages.flow_url(view.project_id, view.process)))
-            return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"]),
+            # the events that woke its waits, from its workflows' history (`run.woke`): a failed read leaves them out
+            kept, run_id = self.readings.of("run.woke"), str(run["id"])
+            woke = kept.get(run_id, lambda: self.on_engine(
+                settings, lambda c: ops.run_woke(c, run_id), READ_TIMEOUT, "read"))
+            if woke.error:
+                kept.forget(run_id)
+            return Response(200, pages.run_page(settings, view, run, ops.run_actions(run["id"], woke.value or []),
                                                 ops.run_plan(settings, runlog.get(run["id"])),
                                                 ops.run_slept(settings, run["id"]),
                                                 ops.run_heard(runlog.get(run["id"]))))

@@ -2208,10 +2208,45 @@ async def override_template(client: Client, settings: EngineSettings, project_id
     return made
 
 
-def run_actions(run_id: str) -> list[dict[str, Any]]:
-    """The commands and scripts a run ran around its steps (names, exit codes, times; never their output)."""
+def run_actions(run_id: str, woke: Sequence[dict[str, Any]] = ()) -> list[dict[str, Any]]:
+    """The commands and scripts a run ran around its steps (names, exit codes, times; never their output), with the
+    events that woke its waits (`run_woke`), in time order."""
     found: list[dict[str, Any]] = factory_runlog.hooks(run_id)
-    return found
+    return sorted([*found, *woke], key=lambda h: (h["seq"], str(h["ts"]))) if woke else found
+
+
+WOKE = "woke"  # a run's action row: the event a step waited for came (`run_woke`)
+
+
+async def run_woke(client: Client, run_id: str) -> list[dict[str, Any]]:
+    """The events that woke a run's waits, read from its workflows' history (each `event` signal carries the event, its
+    own time and the step that waited; workflows found by attributes.RUN): one row each, as a run's actions are, its
+    `ts` when the event happened and its `seconds` how long after the engine heard it, the wait's dead part. The same
+    event at the same time sent again is one row."""
+    from engine.activities.flows import EVENT_CAME  # ops imports the activities package: imported here
+
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    async for found in client.list_workflows(f"{attributes.RUN.name} = {_quoted(run_id)}"):
+        async for event in client.get_workflow_handle(found.id, run_id=found.run_id).fetch_history_events():
+            signal = event.workflow_execution_signaled_event_attributes
+            if not event.HasField("workflow_execution_signaled_event_attributes") or signal.signal_name != EVENT_CAME \
+                    or not signal.input.payloads:
+                continue
+            [came] = await client.data_converter.decode(signal.input.payloads, [dict])
+            heard = event.event_time.ToDatetime(tzinfo=timezone.utc)
+            at = str(came.get("at") or "")
+            try:
+                happened = datetime.fromisoformat(at) if at else heard
+            except ValueError:  # a source's time that can't be read: when it was heard, with no lag
+                happened, at = heard, ""
+            if happened.tzinfo is None:  # the engine's times are UTC
+                happened = happened.replace(tzinfo=timezone.utc)
+            key = (str(came.get("event", "")), at or heard.isoformat())
+            if key not in rows:
+                rows[key] = {"run": run_id, "seq": int(came.get("seq") or 0), "phase": WOKE, "name": key[0],
+                             "kind": "event", "code": 0, "seconds": max((heard - happened).total_seconds(), 0.0),
+                             "ts": key[1]}
+    return sorted(rows.values(), key=lambda r: r["ts"])
 
 
 @dataclass(frozen=True)

@@ -152,8 +152,9 @@ class FlowWorkflow:
         self.build_current = True
 
     @workflow.signal(name="event")
-    def an_event_came(self) -> None:
-        """An event the run's script step waits for came: it reads the state again now."""
+    def an_event_came(self, came: dict[str, Any] | None = None) -> None:
+        """An event the run's script step waits for came: it reads the state again now. `came` ({event, at, seq}: the
+        event, its own time, the step that waited) is kept by the signal in history, where ops.run_woke reads it."""
         self.woken = True
 
     @property

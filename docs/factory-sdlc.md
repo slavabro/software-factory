@@ -696,7 +696,7 @@ gives its run place back, its turn ends (the machine is not held), and its page 
 for lane.landed or lane.out on pr 12, since …"; a person can stop it. No time ends the wait. The engine reads the state
 once more as soon as the wait is recorded, so an event that came before it is not missed, then waits for the `event`
 signal: every event sent (`emit`: GitHub's, through the event reader; the factory's own, from a step's result) wakes each
-run whose wait it matches, and the step runs again, reading anew; a signal twice only reads once more. Each wake keeps the event's own time on the waiting step (a `woke` row of its actions: when the event happened by its source, and how long after it the engine heard it, the wait's dead part), shown on the run's page and in the API's run read. Whoever sends an
+run whose wait it matches, and the step runs again, reading anew; a signal twice only reads once more. Each wake's signal carries the event, its own time and the waiting step, so the run's workflow history keeps them; the run's page and the API's run read show them from there (`ops.run_woke`: a `woke` row of its actions, when the event happened by its source and how long after it the engine heard it, the wait's dead part). Whoever sends an
 event owes it to the runs that wait: the lane's word on a change is owed by every landing pass until the run waiting on
 it reads it (`lane.owed`), so one lost on its way is sent again. In a session, `exec` says what the step waits for, and
 the session runs it again once it happened.

@@ -1038,23 +1038,24 @@ async def wake(client: Client, settings: EngineSettings, inp: EmitInput) -> list
     """Tell every open run whose script step waits for this event (runlog.waiting: its name, and data that holds the
     wait's match) that it came: its workflow reads the state again (the `event` signal). Of the projects `inp.repo`
     names, or of every repo. A signal that can't be sent raises, so whoever sent the event sends it again: a wait has
-    no time to make up for a lost one. Sent twice, it only makes the step read once more. Each told run's waiting step
-    keeps the event's own time (a `runlog.WOKE` hook), so the wait's dead part is measured. Returns the runs told."""
+    no time to make up for a lost one. Sent twice, it only makes the step read once more. The signal carries the event,
+    its own time and the waiting step, so the run's history holds when it happened and when it was heard: the wait's dead
+    part (ops.run_woke). Returns the runs told."""
     def waiting() -> list[Any]:
         projects = {name for _, name in repo_refs(settings, inp.repo)}
         return [r for r in runlog.open_runs() if r.workflow and r.project in projects
                 and (w := runlog.waiting(r)) is not None and w.wakes(inp.event, inp.data)]
 
     told = []
+    at = inp.at or dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")  # its source's time, else now
     for run in await asyncio.to_thread(waiting):
+        came = {"event": inp.event, "at": at, "seq": run.open_step.seq if run.open_step is not None else 0}
         try:
-            await client.get_workflow_handle(run.workflow).signal(EVENT_CAME)
+            await client.get_workflow_handle(run.workflow).signal(EVENT_CAME, came)
         except RPCError as e:
             if e.status != RPCStatusCode.NOT_FOUND:  # its workflow is gone: a person stopped it, nothing waits
                 raise
             continue
-        if run.open_step is not None:  # the event's own time on the step that waited (runlog.WOKE)
-            await asyncio.to_thread(runlog.woke, run.id, run.open_step.seq, inp.event, inp.at)
         told.append(run.id)
     return told
 

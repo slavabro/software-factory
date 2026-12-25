@@ -982,7 +982,11 @@ def _run(ctx: Ctx, p: dict[str, str]) -> Any:
     run = factory_runlog.get(_need(p, "id")[0])
     if run is None:
         raise Refused("no such run", 404, "not-found")
-    return {"run": run, "actions": ops.run_actions(run.id), "outputs": ops.run_outputs(run.id),
+    try:  # the events that woke its waits, from its workflows' history; the engine down leaves them out
+        woke = ctx.on_engine(lambda c: ops.run_woke(c, run.id))
+    except Exception:  # noqa: BLE001 — the run is read all the same
+        woke = []
+    return {"run": run, "actions": ops.run_actions(run.id, woke), "outputs": ops.run_outputs(run.id),
             "heard": ops.run_heard(run), "lost": ops.run_lost(ctx.settings, run)}
 
 

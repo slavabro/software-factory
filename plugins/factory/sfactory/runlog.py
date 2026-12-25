@@ -71,7 +71,7 @@ CREATE INDEX IF NOT EXISTS runs_started ON runs(started);  -- the latest runs, r
 CREATE INDEX IF NOT EXISTS runs_open ON runs(started) WHERE ended IS NULL;  -- the open runs (open_runs: wake, places)
 CREATE INDEX IF NOT EXISTS runs_execution ON runs(execution);  -- a workflow's run (started_by, a start's retry)
 CREATE INDEX IF NOT EXISTS runs_workflow ON runs(workflow);  -- the run a face started (of_workflow)
-CREATE INDEX IF NOT EXISTS hooks_run ON hooks(run, seq);  -- a run's hooks (hooks, waits, woke)
+CREATE INDEX IF NOT EXISTS hooks_run ON hooks(run, seq);  -- a run's hooks (hooks, waits)
 CREATE INDEX IF NOT EXISTS runs_handover ON runs(json_extract(data, '$.handover'));  -- a handover's run (find data=)
 """
 BILLING = ("plan", "billed")  # plan: the principal's subscription (an equivalent cost); billed: pay per call
@@ -755,31 +755,8 @@ def hook(run_id: str, seq: int, phase: str, name: str, kind: str, code: int, sec
         con.close()
 
 
-def woke(run_id: str, seq: int, event: str, at: str = "") -> None:
-    """The event step `seq` waited for came (`at`: when it happened, by its source; "" now): a WOKE hook at that time,
-    its seconds how long after it the engine heard it, the wait's dead part. The same event at the same time again
-    (a send repeated) adds nothing."""
-    heard = now()
-    try:
-        happened = parse_ts(at) or parse_ts(heard)
-    except ValueError:  # a source's time that can't be read: when it was heard, with no lag
-        happened, at = parse_ts(heard), ""
-    assert happened is not None
-    at = at or heard
-    lag = max((parse_ts(heard) - happened).total_seconds(), 0.0)  # type: ignore[operator]
-    con = connect()
-    try:
-        with con:
-            if con.execute("SELECT 1 FROM hooks WHERE run=? AND seq=? AND phase=? AND name=? AND ts=?",
-                           (run_id, seq, WOKE, event, at)).fetchone() is None:
-                con.execute("INSERT INTO hooks VALUES(?,?,?,?,?,?,?,?)", (run_id, seq, WOKE, event, "event", 0, lag, at))
-    finally:
-        con.close()
-
-
 WAITED = "waited"  # a hook phase: inside an agent step, a person's answer to its question was waited for (`seconds`)
-WOKE = "woke"  # a hook phase: the event a step waited for came; its time is the event's own, its seconds the lag to hear it
-NOT_CHECKS = (WAITED, WOKE)  # hook phases that record a step's time, not a command it ran
+NOT_CHECKS = (WAITED,)  # hook phases that record a step's time, not a command it ran
 
 
 def checks(hooks: list[dict]) -> list[dict]:

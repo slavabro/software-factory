@@ -2073,8 +2073,8 @@ def run_picture(plan: ops.EntryPlan, steps: list[dict[str, Any]]) -> str:
 
 def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
     """One row of what a step did around its work: a command and its exit, or the event its wait was for, when it
-    happened and how long after the engine heard it (runlog.WOKE)."""
-    if a["phase"] == runlog.WOKE:
+    happened and how long after the engine heard it (ops.run_woke)."""
+    if a["phase"] == ops.WOKE:
         return (f'<li>woke: <code>{e(a["name"])}</code> came {when(datetime.fromisoformat(a["ts"]), settings)} · '
                 f'heard {took(a["seconds"])} later</li>')
     return f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'

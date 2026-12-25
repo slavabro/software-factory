@@ -24,7 +24,7 @@ import types
 import unittest
 from typing import Any
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -960,11 +960,19 @@ class FailureClassTest(EngineCase):
                     return False
             await self.until(serves, "the listener serves the pull request the step waits on")
             (self.base / "merged").touch()
+            happened = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="microseconds")
             await flow_acts.emit(self.client, self.settings, EmitInput(event="pr.merged", repo=str(self.repo),
-                                                                       data={"pr": "7"}, id="pr.merged:#7"))
+                                                                       data={"pr": "7"}, id="pr.merged:#7", at=happened))
             res = await self.result(started)
             await asyncio.wait_for(listener.result(), timeout=60)  # no run waits on a pull request: it ended
+            # the event that woke the wait is in the run's history: when it happened, and how long until it was heard
+            woke = await ops.run_woke(self.client, res["run_id"])
         self.assertEqual(res["state"], "ok")
+        [row] = woke
+        waited = runlog.get(res["run_id"]).steps[0]
+        self.assertEqual((row["seq"], row["phase"], row["name"], row["ts"]), (waited.seq, ops.WOKE, "pr.merged", happened))
+        self.assertGreaterEqual(row["seconds"], 300)
+        self.assertIn(row, ops.run_actions(res["run_id"], woke))
 
     async def test_a_failure_of_the_change_counts_against_its_tries(self):
         self.commit({".factory/blocks/broken.toml": light("exit 1"),
