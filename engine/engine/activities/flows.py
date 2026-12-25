@@ -329,7 +329,7 @@ class FlowActivities:
             from engine import ops  # it imports this module
 
             run = runlog.get(inp.run_id)
-            if run is not None and run.data.get(runlog.SLOT) == runlog.AWAY:  # back from a step that needs no code
+            if run is not None and run.data.get(runlog.SLOT) == runlog.AWAY:  # back from a wait for an event
                 runlog.wait_for_place(run.id)
                 run = runlog.get(inp.run_id)
             if run is None or run.held != runlog.PLACE:  # it takes no place, or holds its own: no count to read
@@ -343,13 +343,6 @@ class FlowActivities:
             return FlowHold(go=place.go, held="" if place.go else runlog.PLACE, says=place.says)
 
         return await asyncio.to_thread(go)
-
-    @activity.defn(name="flow_away")
-    async def flow_away(self, inp: FlowStepInput) -> None:
-        """Before a step that needs no code (the wait for the landing): the run gives its run place back, and the runs
-        waiting for one are told (runlog.step_away). It takes one again before a step that needs the code (flow_place)."""
-        if await asyncio.to_thread(runlog.step_away, inp.run_id):
-            await place_free(self.client)
 
     @activity.defn(name="flow_begin")
     async def flow_begin(self, inp: FlowStepInput) -> FlowStepResult:

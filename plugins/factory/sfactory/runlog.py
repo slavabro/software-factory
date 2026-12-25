@@ -188,16 +188,17 @@ class Run:
 
 SLOT = "slot"  # the run data of a run that takes a slot, recorded at its start: counting needs no flow of any project
 TAKES = "yes"  # SLOT's value: the run takes a place before a step that needs the code
-AWAY = "away"  # SLOT's value while the run is at a step that needs no code (it waits for the lane): it holds no place
+AWAY = "away"  # SLOT's value while the run waits for an event (`await_event`): it holds no place
 
 
 @dataclass(frozen=True)
 class Slots:
     """How many runs may work at once: the run places. A run recorded with `SLOT` holds one while it works, until it
-    ends, except while it waits for a person (`waiting`: those runs' ids), for a place itself (held `PLACE`), or at a
-    step that needs no code (`step_away`: it only waits, for the lane). It is recorded waiting for one (`start`), and
-    again when it goes on after a person's answer or to a step that needs the code (`wait_for_place`) or is resumed
-    (`reopen`): before its first step that works it takes one (`take`), or waits its turn."""
+    ends, except while it waits for a person (`waiting`: those runs' ids), for a place itself (held `PLACE`), or for an
+    event (`await_event`): the same state rule as the machine's hold (engine/awake.py). A step that merely needs no
+    code keeps it. It is recorded waiting for one (`start`), and again when it goes on after a person's answer or an
+    event to a step that needs the code (`wait_for_place`) or is resumed (`reopen`): before its first step that works
+    it takes one (`take`), or waits its turn."""
     project: int
     machine: int
     waiting: frozenset[str] = frozenset()
@@ -235,16 +236,6 @@ def wait_for_place(run_id: str) -> None:
     run = _need(run_id)
     if run.data.get(SLOT) and not run.ended and (run.held != PLACE or run.data[SLOT] == AWAY):
         _set(run_id, held=PLACE, data=json.dumps({**run.data, SLOT: TAKES}))
-
-
-def step_away(run_id: str) -> bool:
-    """A run that holds a place goes to a step that needs no code (it waits for the lane): it gives the place back,
-    and waits for none until a step needs the code again (`wait_for_place`). Whether it gave one back."""
-    run = _need(run_id)
-    if not run.data.get(SLOT) or run.data[SLOT] == AWAY or run.ended or run.held == PLACE:
-        return False
-    _set(run_id, data=json.dumps({**run.data, SLOT: AWAY}))
-    return True
 
 
 @dataclass(frozen=True)
@@ -301,7 +292,7 @@ def listened(project: str) -> set[str]:
 
 def await_event(run_id: str, events: Iterable[str], match: dict[str, str], says: str = "", about: str = "") -> bool:
     """The run's open step waits for one of `events` whose data holds `match`: the run is held EVENT and gives its run
-    place back (as `step_away` does) until a step that needs the code takes one again. The same wait again keeps when
+    place back until a step that needs the code takes one again. The same wait again keeps when
     it began. Whether it gave a place back. Safe to run twice: the second finds the same wait and changes nothing."""
     run = _need(run_id)
     if run.ended or run.open_step is None:
