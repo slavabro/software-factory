@@ -924,8 +924,10 @@ The catalog owns both lists (`[views]`, `[review_sets]`); a project picks from t
 
 **The brief** is what a decision shows, built by `sfactory/brief.py`:
 - fact views from the run's record;
-- written views and the form's answers from one agent pass on the cheapest model, kept per head commit, so asking
-  again costs nothing;
+- written views and the form's answers from one agent pass on the catalog's `cheap_model`, kept per head commit, so
+  asking again costs nothing. It is given the change's patch and the run's kept files whole when they fit the model's
+  window (the catalog's `[windows]`, one owner of each model's context and output), so it spends no turn reading them;
+  what does not fit is given as its path and size, with the change's stat always inline;
 - a view that doesn't apply says so.
 
 Either executor keeps the brief when a run starts waiting, while its worktree is there (Where a run executes, above). Where it shows:

@@ -353,3 +353,11 @@ flow = "flow-apply"
 inputs = [{ name = "flow_id", label = "Flow", type = "choice", of = "configurable_flows", required = true },
           { name = "setting", label = "Setting", type = "choice", of = "flow_settings", required = true },
           { name = "value", label = "New value", type = "long", required = true }]
+
+# What each model reads and writes at most, in tokens: a prompt that fits its window is given whole, so the agent spends
+# no turn reading it a part at a time (brief.py's written pass). A model not named here: its window is not known.
+# source: https://platform.claude.com/docs/en/about-claude/models/overview ("Context window", "Max output"; Dec 2026)
+[windows]
+opus = { context = 1000000, output = 128000 }
+sonnet = { context = 1000000, output = 128000 }
+haiku = { context = 1000000, output = 128000 }

@@ -163,6 +163,14 @@ class Catalog:
     unattended: str = ""  # said once to every agent step the engine runs: nobody is there to answer a question
     review_sets: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> name, views, detail
     actions: dict[str, dict[str, Any]] = field(default_factory=dict)  # id -> name, does, on, flow, needs, inputs
+    windows: dict[str, tuple[int, int]] = field(default_factory=dict)  # model -> (context, output), in tokens
+
+    def fits(self, model: str, text: str) -> bool:
+        """Whether `text` fits the prompt room of `model`'s window (its context less its longest reply); a model whose
+        window is not known fits nothing. A token stands for one byte of text or more, so counting bytes never
+        says a prompt fits that does not."""
+        context, output = self.windows.get(model, (0, 0))
+        return len(text.encode()) <= context - output
 
 
 @dataclass
@@ -244,7 +252,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources", "person_acts")
     tables = ("resources", "events")
     ints = ("trust_after", "chain_depth", "call_depth")
-    known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended"}
+    known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended", "windows"}
     if unknown := sorted(set(raw) - known):
         raise SdlcError(f"{path}: unknown keys {unknown}")
     for key in lists:
@@ -260,6 +268,13 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
         raise SdlcError(f"{path}: event names {bad} must look like source.what (lowercase)")
     if raw.get("cheap_model") not in raw["models"]:
         raise SdlcError(f"{path}: cheap_model must be one of the models ({', '.join(raw['models'])})")
+    windows = raw.get("windows", {})
+    if not (isinstance(windows, dict) and set(windows) <= set(raw["models"]) and all(
+            isinstance(w, dict) and set(w) == {"context", "output"} and all(
+                isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in w.values()) and w["output"] < w["context"]
+            for w in windows.values())):
+        raise SdlcError(f"{path}: [windows] gives a known model its context and output, whole numbers of tokens, the "
+                        "output less than the context")
     defaults = raw.get("defaults", {})
     if unknown := sorted(set(defaults) - set(KINDS)):
         raise SdlcError(f"{path}: [defaults] for unknown kinds {unknown}")
@@ -285,6 +300,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
         call_depth=raw["call_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
         actions=actions, unattended=str(raw.get("unattended", "")).strip(),
+        windows={m: (w["context"], w["output"]) for m, w in windows.items()},
     )
     for kind, values in defaults.items():
         problems += [f"[defaults.{kind}] {key}: not a {kind} setting" for key in values if key not in KIND_SETTINGS[kind]]
