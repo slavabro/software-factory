@@ -16,6 +16,19 @@ call_depth = 3                                # a flow step runs another flow: c
 unattended = "Nobody is here to answer: this run is unattended. Where you would ask a question that has an answer you can recommend, write it under 'Open Questions' in the design (or in your report when there is no design) with that answer, and go on with it. Only when you cannot go on without a person's answer, return the step's result as blocked with your one question: the run waits for the answer, and you go on in this same session."
 
 # What a step may touch, shown with it ("Touches production").
+# A step's part in a flow, said by its block (`role`), so code finds the step by what it does, never by the block's
+# name: a project's own block that does the same work says the same role. A block that replaces one ([sdlc] replace)
+# takes its role.
+[roles]
+review = "the review of the change: its judgment, before CI and the merge question"
+ci = "the change's CI, after the review: a head asked about has passed it"
+opens_pr = "opens the run's pull request: the PR whose body is the run's"
+bar = "holds the review's report to the bar, before a person is asked"
+report = "writes the page a person reads before a decision"
+verify = "runs the project's own tests: a gate a revision is proved by again"
+health_report = "says the health check's verdict: not itself one of the checks"
+dispatch_start = "starts the work the dispatch chose: its flow is the project's dispatch"
+
 [resources]
 deploy = "a command that deploys to an environment (the step names it: env)"
 production = "the run's environment, changed through its deploy record: only the factory's production blocks touch it"
@@ -68,10 +81,8 @@ production = "the run's environment, changed through its deploy record: only the
 # session a step runs in the conversation unless it or its block names a model.
 [defaults.agent]
 model = "sonnet"
-budget_minutes = 30
 # A session the world failed (it crashed, a signal stopped it) is tried again by the engine; once those tries are spent
-# the step itself runs again in its own session, once for each cause: the same cause again asks a person. Its budget
-# covers all its attempts in the run.
+# the step itself runs again in its own session, once for each cause: the same cause again asks a person.
 
 [defaults.script]
 on_fail = "stop"
@@ -285,11 +296,11 @@ inputs = [{ name = "from", label = "File", type = "text", required = true, help 
 
 [actions."settings.change"]
 name = "Change settings"
-does = "opens a PR that changes one kind of the project's settings (tasks, ci, deploy-policy, support, template, dispatch), from the fields a page checked"
+does = "opens a PR that changes one kind of the project's settings (settings: any one-value setting by <section>.<key>; tasks, ci, deploy-policy, support, template, dispatch), from the fields a page checked"
 on = "project"
 flow = "settings-change"
 inputs = [
-  { name = "kind", label = "Kind", type = "text", required = true, help = "tasks, ci, deploy-policy, support, template or dispatch" },
+  { name = "kind", label = "Kind", type = "text", required = true, help = "settings, tasks, ci, deploy-policy, support, template or dispatch" },
   { name = "name", label = "Name", type = "text", help = "the template's name, for a template override" },
   { name = "values", label = "Values", type = "long", help = "the fields, as a JSON object of text" },
 ]

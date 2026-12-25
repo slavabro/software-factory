@@ -12,6 +12,8 @@ import re
 import subprocess
 import tomllib
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from collections.abc import Callable, Mapping
+from enum import Enum
 from typing import Any
 from pathlib import Path
 
@@ -157,6 +159,7 @@ class Review:
     views: list[str] = field(default_factory=list)
     detail: str = ""
     form: str = ""
+    lenses_at_once: int | None = None  # lenses a review runs at once (`factory lenses --changed`); none: every one chosen
 
 
 # The efficiency scout's detector thresholds (docs/factory-toml.md → [efficiency]); a repo overrides any of them.
@@ -211,7 +214,8 @@ class Efficiency:
 @dataclass
 class Dispatch:
     """`[dispatch]`: what the dispatch flow may start (docs/factory-toml.md#dispatch)."""
-    max_parallel: int = 2  # run places: task runs working at once in this project, however started (runlog.Slots)
+    max_parallel: int | None = None  # run places: task runs working at once in this project, however started
+    # (runlog.Slots); none: only the machine's own (engine.toml max_parallel) bounds it
     kinds: list[str] = field(default_factory=list)  # the task kinds it takes; empty: every kind
     flows: list[str] = field(default_factory=lambda: ["quick-change"])  # besides the kind's own, for a simple task
     auto_approve: str = "standard"  # the highest triage level that may skip the design approval; "": always ask
@@ -234,7 +238,10 @@ class Limits:
 class Landing:
     """`[landing]`: the lane that lands approved changes on the default branch, one after another (sfactory/merge/lane.py,
     docs/factory-toml.md#landing)."""
-    candidates: int = 1  # changes tested at once: the second on the default branch plus the first, and so on
+    # changes tested at once: the second on the default branch plus the first, and so on. Testing a change on top of
+    # others spends CI on a run thrown away when one below fails, and one tests each change on what has landed:
+    # chosen: how much CI is worth a shorter wait is the person's to weigh, and nothing the factory holds says it
+    candidates: int = 1
     ask_after_repair: str = "beyond"  # after a conflict is resolved, ask again: "beyond" the conflicting lines, or "always"
     unasked: list[str] = field(default_factory=list)  # flows whose changes land without asking (a clean review, green
     # checks, no protected file); none: every change asks
@@ -290,7 +297,6 @@ class Config:
     agent_attribution: bool = False
     agent_allowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_ALLOWED_TOOLS))
     agent_disallowed_tools: list[str] = field(default_factory=lambda: list(DEFAULT_DISALLOWED_TOOLS))
-    agent_timeout_minutes: int = 180
     # Appended to the agent command when a step names a model ({model} = the catalog alias, e.g. "sonnet"); [] when
     # the agent client takes no model.
     agent_model_args: list[str] = field(default_factory=lambda: list(_CLAUDE.model_args))
@@ -354,6 +360,8 @@ RETIRED_KEYS = {
     "dispatch.max_failures": "a task is left alone once a run fails the way an earlier one in a row did (once for each "
                              "cause)",
     "landing.reruns": "failed checks run again once, and count when they fail on their own re-run",
+    "agent.timeout_minutes": "no wall time bounds an agent session: the client bounds its own requests, a call past the "
+                             "timeout it declared is said in the run's log, and its spend cap stops it as it replies",
     "support.attempts": "support does a case's known operation once a round: the case is the cause, and its "
                         "coming back is the next rung",
 }
@@ -365,7 +373,7 @@ SECTIONS = {
     "tasks": {"system", "new", "exists", "id_pattern"},
     "worktree": {"setup", "path", "env"},
     "agent": {"client", "session_args", "interactive_command", "interactive_isolation_args",
-              "command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools", "timeout_minutes",
+              "command", "allowed_tools", "extra_allowed_tools", "disallowed_tools", "extra_disallowed_tools",
               "model_args", "resume_args", "result_args", "dir_args", "plugin_args", "result", "on_denied", "attribution", "isolation", "isolation_args", "sandbox"},
     "report": {"with"},
     "upgrade": {f.name for f in fields(Upgrade)},
@@ -398,6 +406,74 @@ def declared() -> tuple[str, ...]:
     return (*out, *(f"agent.sandbox.{k}" for k in sorted(SANDBOX_KEYS)), "budgets", "lens")
 
 
+# Where a setting's value in force sits on Config, when it is neither `cfg.<section>.<key>` nor `cfg.<section>_<key>`.
+# A key a reader folds into another (`extra_allowed_tools` into `allowed_tools`) is in force as the file says it.
+IN_FORCE: dict[str, Callable[["Config", Any], Any]] = {
+    "repo.default_branch": lambda c, raw: c.default_branch,
+    "verify.commands": lambda c, raw: c.verify,
+    "verify.tier": lambda c, raw: c.verify_tiers,
+    "tasks.new": lambda c, raw: c.new_task,
+    "tasks.exists": lambda c, raw: c.task_exists,
+    "worktree.env": lambda c, raw: c.worktree_envs,
+    "report.with": lambda c, raw: c.report_with,
+    "agent.extra_allowed_tools": lambda c, raw: raw if raw is not None else [],
+    "agent.extra_disallowed_tools": lambda c, raw: raw if raw is not None else [],
+    "deploy.order": lambda c, raw: [e.name for e in c.deploy.environments],
+    "machine.dev": lambda c, raw: c.machine.roles.get("dev"),
+    "machine.production": lambda c, raw: c.machine.roles.get("production"),
+    "support.operations": lambda c, raw: c.support.modes,
+    "support.signal": lambda c, raw: c.support.signals,
+    "support.operation": lambda c, raw: c.support.commands,
+    **{f"cost.{k}": (lambda key: lambda c, raw: getattr(c.cost.settings, key))(k) for k in costconfig.COST_KEYS},
+    **{f"org.{k}": (lambda key: lambda c, raw: c.cost.org.get(key, {}))(k) for k in costconfig.REPO_ORG_KEYS},
+    "budgets": lambda c, raw: c.cost.budgets,
+    "lens": lambda c, raw: c.lenses,
+}
+
+
+def as_written(text: str | None, name: str) -> Any:
+    """What `.factory.toml`'s text says for the setting `name` (`section.key`, `agent.sandbox.key`), or None."""
+    value: Any = tomllib.loads(text or "")
+    for part in name.split("."):
+        if not isinstance(value, dict) or part not in value:
+            return None
+        value = value[part]
+    return value
+
+
+def in_force(cfg: "Config", name: str, raw: Any = None) -> Any:
+    """The value the setting `name` (one of declared()) has for runs: what the file says, else its default. `raw` is
+    what the file says (as_written), for a key a reader folds into another."""
+    if name in IN_FORCE:
+        return IN_FORCE[name](cfg, raw)
+    section, _, key = name.rpartition(".")
+    owner: Any = cfg.agent_sandbox if section == "agent.sandbox" else getattr(cfg, section, None)
+    if owner is not None and is_dataclass(owner) and hasattr(owner, key):
+        return getattr(owner, key)
+    return getattr(cfg, f"{section}_{key}")
+
+
+# The settings whose value is a table or an array of tables: a form gives each as its TOML. The rest are one value: a
+# whole number, yes or no, a word or a line, or a list of them.
+TABLES = frozenset({"verify.tier", "worktree.env", "lens", "budgets", "sdlc.replace", "efficiency.thresholds",
+                    "ci.suites", "ci.targets", "ci.stages", "ci.checks", "deploy.environments", "deploy.services",
+                    "machine.dev", "machine.production", "machine.secret_store", "machine.tools", "os.exempt",
+                    "support.flows", "support.signal", "support.operation", "support.operations", "cost.prices",
+                    "org.agents", "org.capabilities", "org.skills"})
+
+
+def settings_shown(cfg: "Config", text: str | None) -> list[dict[str, Any]]:
+    """Every setting `.factory.toml` takes (declared()), each with its value in force, what the file says (None: the
+    default holds), its default and whether it is a table (TABLES): what the faces show (CLAUDE.md rule 12)."""
+    defaults = Config(root=cfg.root)
+    out = []
+    for name in declared():
+        raw = as_written(text, name)
+        out.append({"name": name, "value": plain(in_force(cfg, name, raw)), "written": plain(raw),
+                    "default": plain(in_force(defaults, name)), "table": name in TABLES})
+    return out
+
+
 def _check(raw: dict, path: Path) -> None:
     for section, body in raw.items():
         if section == "lens":
@@ -417,6 +493,8 @@ def _check(raw: dict, path: Path) -> None:
                               ("dispatch", Dispatch()), ("limits", Limits()), ("landing", Landing()),
                               ("commits", Commits())):
         for key, value in raw.get(section, {}).items():
+            if getattr(defaults, key) is None:  # an optional count: checked as a whole number of its own, below
+                continue
             want = type(getattr(defaults, key))
             if not isinstance(value, want) or (want is int and isinstance(value, bool)):
                 raise ConfigError(f"{path}: {section}.{key} must be {want.__name__}, got {type(value).__name__}")
@@ -551,6 +629,12 @@ def plain(value: Any) -> Any:
         return {k: plain(v) for k, v in asdict(value).items()}
     if isinstance(value, (list, tuple)):
         return [plain(v) for v in value]
+    if isinstance(value, Mapping):
+        return {str(k): plain(v) for k, v in value.items()}
+    if isinstance(value, Enum):
+        return plain(value.value)
+    if isinstance(value, Path):
+        return str(value)
     return value
 
 
@@ -561,6 +645,7 @@ class Tier:
     name: str
     when: list[str]  # path globs (`common/**`, `*.sql`) a change must touch for it to run
     commands: list[str]  # empty: the paths it declares need only the gate
+    result: str = ""  # the file its commands write in the step's folder ($FACTORY_OUT): its typed result, kept whole
 
 
 def _tiers(raw: object, path: Path) -> list[Tier]:
@@ -572,8 +657,8 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
         where = f"{path}: verify.tier #{n}"
         if not isinstance(body, dict):
             raise ConfigError(f"{where} must be a table")
-        if bad := sorted(set(body) - {"name", "when", "commands"}):
-            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: name, when, commands)")
+        if bad := sorted(set(body) - {"name", "when", "commands", "result"}):
+            raise ConfigError(f"{where}: unknown key {', '.join(bad)} (known: name, when, commands, result)")
         name = body.get("name")
         if not isinstance(name, str) or not name.strip():
             raise ConfigError(f"{where}.name must be text")
@@ -582,7 +667,11 @@ def _tiers(raw: object, path: Path) -> list[Tier]:
             raise ConfigError(f"{where} ({name}).when must be a non-empty list of text")
         if not isinstance(commands, list) or not all(isinstance(v, str) and v.strip() for v in commands):
             raise ConfigError(f"{where} ({name}).commands must be a list of text (empty: its paths need only the gate)")
-        out.append(Tier(name, list(body["when"]), list(body["commands"])))
+        result = body.get("result", "")
+        if not isinstance(result, str) or (result and (Path(result).name != result or result in (".", ".."))):
+            raise ConfigError(f"{where} ({name}).result must be a file name: the file its commands write in the step's "
+                              "folder ($FACTORY_OUT)")
+        out.append(Tier(name, list(body["when"]), list(body["commands"]), result))
     if len({t.name for t in out}) != len(out):
         raise ConfigError(f"{path}: verify.tier names must be distinct")
     return out
@@ -868,7 +957,6 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
     cfg.agent_allowed_tools += [t for t in agent.get("extra_allowed_tools", []) if t not in cfg.agent_allowed_tools]
     cfg.agent_disallowed_tools = list(agent.get("disallowed_tools", cfg.agent_disallowed_tools))
     cfg.agent_disallowed_tools += [t for t in agent.get("extra_disallowed_tools", []) if t not in cfg.agent_disallowed_tools]
-    cfg.agent_timeout_minutes = int(agent.get("timeout_minutes", cfg.agent_timeout_minutes))
     cfg.agent_sandbox = _sandbox(agent.get("sandbox", {}), path)
     cfg.agent_on_denied = str(agent.get("on_denied", cfg.agent_on_denied))
     cfg.agent_attribution = agent.get("attribution", cfg.agent_attribution)
@@ -886,8 +974,9 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         raise ConfigError(f"{path}: merge.review_block and merge.review_check are two ways to judge the body: set one")
     for key, value in raw.get("dispatch", {}).items():
         setattr(cfg.dispatch, key, value)
-    if cfg.dispatch.max_parallel < 1:
-        raise ConfigError(f"{path}: dispatch.max_parallel is at least 1")
+    if cfg.dispatch.max_parallel is not None and (type(cfg.dispatch.max_parallel) is not int
+                                                  or cfg.dispatch.max_parallel < 1):
+        raise ConfigError(f"{path}: dispatch.max_parallel is a whole number of at least 1")
     if cfg.dispatch.auto_approve not in ("", "simple", "standard"):
         raise ConfigError(f"{path}: dispatch.auto_approve is simple, standard or \"\"")
     for key in ("kinds", "flows", "ask_kinds"):
@@ -918,6 +1007,9 @@ def parse(root: Path, text: str | None, path: Path, project: str | None = None) 
         setattr(cfg.files, key, value)
     for key, value in raw.get("review", {}).items():
         setattr(cfg.review, key, value)
+    if cfg.review.lenses_at_once is not None and (type(cfg.review.lenses_at_once) is not int
+                                                  or cfg.review.lenses_at_once < 1):
+        raise ConfigError(f"{path}: review.lenses_at_once is a whole number of at least 1")
     for key, value in raw.get("efficiency", {}).items():
         setattr(cfg.efficiency, key, value)
     for key, value in raw.get("practices", {}).items():

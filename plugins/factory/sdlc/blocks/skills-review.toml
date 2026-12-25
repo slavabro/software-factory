@@ -6,4 +6,3 @@ runs_in = ["engine", "session"]
 edits_rules = true  # keeping skills true to the code is its job
 [defaults]
 model = "sonnet"
-budget_minutes = 45

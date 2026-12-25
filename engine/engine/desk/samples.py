@@ -16,7 +16,7 @@ from engine.backlog import SettingsView
 from engine.desk import act_pages, backlog_pages, ci_pages, flows_pages, inbox_pages, pages
 from engine.desk import overview as overview_page
 from engine.desk.repos import CI, PR, RepoGitHub
-from engine.factory import ci_model, ci_settings, ci_view, ci_write, flowlib, runlog
+from engine.factory import ci_model, ci_settings, ci_view, ci_write, flowlib, flowstats, runlog
 from engine.factory import flow as factory_flow
 from engine.factory import report_layout, report_page
 from engine.factory import templates as factory_templates
@@ -62,7 +62,10 @@ def run_record(ended: bool = True, resumable: bool = False, executor: str = "ses
          "result": "failed" if ended else None, "model": "sonnet", "cost": 0.37, "tokens": 221000,
          "seconds": 600.0 if ended else None},
     ]
+    lost = (flowstats.Lost("feature-delivery-20261201-085000-1a2b", 3, "build", flowstats.FAILED, 600.0, "change"),
+            flowstats.Lost("feature-delivery-20261201-085000-1a2b", 4, "build", flowstats.FAILED, 600.0, "change"))
     return {"id": "feature-delivery-20261201-085000-1a2b", "target": "task", "subject": "T-7", "who": "desk",
+            "lost": flowstats.account(lost if ended else lost[:1], 1740.0 if ended else 1140.0),
             "started": _at(-40), "ended": _at(-2) if ended else None, "result": "failed" if ended else None,
             "billing": "plan", "executor": executor, "cost": 1.62, "tokens": 871000, "steps": steps,
             "why": "The build's tests failed twice: test_checkout_total expected 42.00, got 41.99." if ended else "",
@@ -87,7 +90,7 @@ def flow_view() -> ops.FlowView:
                     models={"claude-sonnet-5-5": 459000, "claude-opus-5-5": 412000}, sessions=3, runs=1)
     spend = {"steps": [{"id": "design", "spend": _bucket()}, {"id": "approve", "spend": _bucket()},
                        {"id": "build", "spend": spent}],
-             "outside": _bucket(), "total": spent, "runs": [run_record()]}
+             "outside": _bucket(), "total": spent, "runs": [run_record()], "lost": run_record()["lost"]}
     return ops.FlowView(PROJECT, "/srv/acme/shop", "feature-delivery", "Feature delivery", "origin/main", plan, spend,
                         ("opus", "sonnet", "haiku"), stages=(("Design", ("design", "approve")), ("Build", ("build",))),
                         triggers=({"manual": True},), engine=True, default_runs_in=("engine",))
@@ -146,7 +149,9 @@ def setup() -> str:
     """Setting up a new flow from the repo's own skills: the form, then what it can use."""
     skills = {"design-task": "Designs a task by key.", "implement-feature": "Builds an approved design.",
               "review-code": "Reviews a branch's diff."}
-    return pages.setup_page(settings(), PROJECT, skills, TOKEN)
+    scripts = {"factory:skillcheck": "Lints the repo's skills, commands, subagents and CLAUDE.md files.",
+               "factory:verify": "Runs the project's [verify] commands."}
+    return pages.setup_page(settings(), PROJECT, skills, scripts, TOKEN)
 
 
 def templates() -> str:
@@ -579,6 +584,29 @@ def confirm_settings() -> str:
                                           {"order": "Now,Next"}, TOKEN)
 
 
+PROJECT_TOML = """[verify]
+commands = ["make test"]
+
+[limits]
+window = 30
+
+[landing]
+unasked = ["quick-change", "fix"]
+"""
+
+
+def project_settings() -> str:
+    """A project's Settings tab: every setting of its .factory.toml, three set by the project, the rest defaults."""
+    from engine.desk import settings_pages
+    from engine.factory import config, settingskinds
+
+    root = Path("/sample/acme-shop")
+    cfg = config.parse(root, PROJECT_TOML, root / config.CONFIG_NAME, project=PROJECT)
+    rows = [r | {"writable": settingskinds.writable(r["name"])} for r in config.settings_shown(cfg, PROJECT_TOML)]
+    view = {"project": PROJECT, "ref": "origin/main", "settings": rows}
+    return settings_pages.settings_page(settings(), PROJECT, view, "", TOKEN, "")
+
+
 def decide() -> str:
     """A merge approval with the report's page, a form's answers and its one box to tick before Approve."""
     b = {"run": "feature-delivery-20261201-085000-1a2b", "project": PROJECT, "process": "feature-delivery",
@@ -605,7 +633,8 @@ PAGES: dict[str, Callable[[], str]] = {"run": run, "run-going": run_going, "flow
                                        "production-list": production_list, "costs": costs, "confirm": confirm,
                                        "message": message, "error": error,
                                        "act": act, "new-task": new_task, "settings": tasks_settings_page,
-                                       "confirm-settings": confirm_settings, "decide": decide}
+                                       "confirm-settings": confirm_settings, "decide": decide,
+                                       "project-settings": project_settings}
 
 ROUTES: dict[str, str] = {"/": "overview", "/flows": "flows", "/engine": "engine", "/fleet": "fleet",
                           "/costs": "costs", "/production": "production-list"}
@@ -633,6 +662,7 @@ UNSAMPLED: dict[str, str] = {
     "/backlog": "no sample yet: with no ?project the index of every repo's backlog, with one its board",
     "/backlog/new": "needs ?project: under /sample/new-task",
     "/backlog/settings": "needs ?project: under /sample/settings",
+    "/settings": "needs ?project: under /sample/project-settings",
     "/deploy": "answers 404 without ?id=: a sample is of one run, under /sample/deploy",
     "/confirm": "needs ?action: one confirm step, under /sample/confirm",
     "/log": "needs ?run: an engine run's log as text, not a page",

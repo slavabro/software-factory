@@ -148,7 +148,7 @@ class IndexesTest(unittest.TestCase):
         self.assertNotIn("hooks_run", self.indexes())
         self.assertEqual(runlog.hooks("r1")[0]["name"], "check")  # opened by the new code: the row is there
         self.assertLessEqual({"hooks_run", "runs_execution", "runs_open", "runs_started", "runs_recent",
-                              "runs_workflow", "runs_handover"},
+                              "runs_handover"},
                              self.indexes())
 
     def test_the_run_logs_hot_queries_seek_through_an_index(self):
@@ -163,8 +163,6 @@ class IndexesTest(unittest.TestCase):
             "a project's latest runs": ("SELECT * FROM runs WHERE project=? ORDER BY started DESC LIMIT ?", ("p", 20)),
             "runs since": ("SELECT * FROM runs WHERE started >= ? ORDER BY started DESC", ("t",)),
             "a flow's runs": ("SELECT * FROM runs WHERE project=? AND process=? ORDER BY started", ("p", "f")),
-            "a workflow's run": ("SELECT * FROM runs WHERE project=? AND workflow=? ORDER BY started DESC LIMIT ?",
-                                 ("p", "w", 1)),
             "a handover's run": ("SELECT * FROM runs WHERE project=? AND json_extract(data, '$.handover')=? "
                                  "ORDER BY started", ("p", "h")),
             "the steps of runs": ("SELECT * FROM steps WHERE run IN (?, ?) ORDER BY run, seq", ("a", "b")),

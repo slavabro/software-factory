@@ -18,6 +18,7 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from unittest import mock
 from urllib.parse import urlencode
 
@@ -29,6 +30,7 @@ from engine.desk.repos import PR
 from engine.readings import Reading
 from engine.factory import flow as factory_flow
 from engine.factory import flowstats, goals, install, runlog, tasks_model, tasks_store
+from engine.factory import usage as usage_mod
 from engine.factory import sdlc as factory_sdlc
 from tests.repo_fixture import git, make_repo
 from tests.test_actions import settings_change_here
@@ -324,6 +326,33 @@ class FlowRenderTest(unittest.TestCase):
         self.assertIn("Runs <code>make deploy</code>; a failure stops the flow. It touches production.",
                       pages.step_sentence(v, prod, {}))
 
+    def test_the_run_page_says_first_where_its_machine_time_was_lost_and_marks_each_lost_attempt(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        run = dict(v.spend["runs"][0])
+        lost = (flowstats.Lost("feature-1", 2, "build", flowstats.REPEATED, 120.0, "bar", "Not done: 1 finding."),)
+        run["lost"] = flowstats.account(lost, 240.0)
+        html = pages.run_page(settings, v, run, [])
+        self.assertIn("<div class=\"lede\">2 min of 4 min lost: 2 min to a round sent back by bar "
+                      "(cause: Not done: 1 finding.)</div>", html)
+        self.assertLess(html.index("2 min of 4 min lost"), html.index("<dt>Flow</dt>"))  # the finding first
+        self.assertIn('<span class="note">Lost, repeated: to a round sent back by bar</span>', html)
+        self.assertNotIn("lost", pages.run_page(settings, v, v.spend["runs"][0], []).split("<main")[1].lower()
+                         .split("<table")[0])  # a run with no account says nothing of it
+        flow_html = pages.flow_page(settings, replace(v, spend={**v.spend, "lost": run["lost"]}), None)
+        self.assertIn("In the last 30 days: 2 min of 4 min lost: 2 min to a round sent back by bar", flow_html)
+
+    def test_a_session_at_work_says_what_it_was_last_heard_doing_and_whether_it_is_overdue(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        v = view()
+        run = v.spend["runs"][0]
+        self.assertNotIn("Last heard", pages.run_page(settings, v, run, []))
+        heard = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520)
+        self.assertIn("<dt>Last heard</dt><dd>42 min ago: a Bash call in flight: make all</dd>",
+                      pages.run_page(settings, v, run, [], heard=heard))
+        overdue = ops.Heard("build", "a Bash call in flight: make all", "2026-12-01T00:00:00+00:00", 2520, True)
+        self.assertIn("past the bound its own call declared", pages.run_page(settings, v, run, [], heard=overdue))
+
     def test_a_run_sleep_held_up_says_so_beside_how_long_it_took(self):
         settings = settings_mod.EngineSettings(time_zone="UTC")
         v = view()
@@ -503,8 +532,8 @@ class FlowSettingsTest(unittest.TestCase):
         C = factory_flow.Change
         self.assertEqual(ops.form_changes(v, "", {"f.schedule.0": "0 7 * * 1", "f.limits.budget_usd": "5",
                                                   "f.limits.budget_minutes": "45", "f.runs_in": "engine"}),
-                         [C("", "schedule.0", "0 7 * * 1"), C("", "limits.budget_minutes", 45),
-                          C("", "runs_in", ["engine"])])  # the cap is unchanged: left out
+                         [C("", "schedule.0", "0 7 * * 1"), C("", "runs_in", ["engine"])])
+        # the cap is unchanged: left out; a time budget is no field of the flow's (no wall time bounds a step)
         for form, reason in (({"f.limits.budget_usd": "0"}, "more than 0"), ({"f.limits.budget_usd": "x"}, "a number"),
                              ({"f.schedule.0": ""}, "pause it instead"), ({"f.runs_in": "cloud"}, "not one of"),
                              ({"f.runs_in": "both"}, "nothing changes")):
@@ -601,14 +630,15 @@ class ReviseSectionTest(unittest.TestCase):
 
     def test_the_defaults_follow_the_report_and_a_decision_bound_to_the_head(self):
         v = view()
-        v.plan.insert(1, {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "face": "agent",
+        v.plan.insert(1, {"id": "report", "kind": "agent", "name": "Report", "block": "factory:report", "role": "report",
+                          "face": "agent",
                           "settings": {}, "before": [], "after": []})
         html = pages.revise_html(v, self.gate(v), "tok")
         self.assertEqual((self.picked(html, "by"), self.picked(html, "then")), ("design", "report"))
         self.assertNotIn('<option value="report"', html[html.index('name="by"'):html.index('name="then"')])
         v = view()
-        v.plan.append({"id": "verify", "kind": "script", "name": "Verify", "block": "factory:verify", "face": "script",
-                       "settings": {}})
+        v.plan.append({"id": "verify", "kind": "script", "name": "Verify", "block": "factory:verify", "role": "verify",
+                       "face": "script", "settings": {}})
         self.gate(v)["binds"] = "head"
         html = pages.revise_html(v, self.gate(v), "tok")
         self.assertEqual((self.picked(html, "by"), self.picked(html, "then")), ("design", "verify"))  # proved again
@@ -1212,7 +1242,7 @@ class TimingRenderTest(unittest.TestCase):
         self.assertIn('<a href="/run?project=demo&amp;process=feature&amp;id=d#step-2"><code>d</code></a>: '
                       "the tests did not pass", section)
         self.assertIn('<code>d</code></a>: <span class="note">no reason recorded</span>', section)
-        # a session flow: no time budget to offer (ops.step_fields), so none is named
+        # the settings that move these and are offered (ops.step_fields)
         self.assertIn("Settings that move these, just below: runs on, extra instructions, must make.", section)
         approve = page.split('id="step-approve"')[1].split('<aside class="drawer"')[0]
         mine = approve.split('<span class="sub-title">Time and rework</span>')[1]
@@ -1307,7 +1337,7 @@ class CostsRenderTest(unittest.TestCase):
         models = pages.costs_page(settings, view, args={"by": "model"})
         self.assertIn('<td class="title">Opus 5.5', models)
         self.assertNotIn('<td class="title">Engineering', models)
-        self.assertIn('href="/costs?sort=tokens&amp;by=model"', models)  # a sort keeps the filter
+        self.assertIn('href="/costs?days=3&amp;sort=tokens&amp;by=model"', models)  # a sort keeps the filter and the window
         by_tokens = pages.costs_page(settings, view, args={"sort": "tokens"})
         self.assertLess(by_tokens.index('<td class="title">Upkeep'), by_tokens.index('<td class="title">Engineering'))
 
@@ -1330,6 +1360,35 @@ class CostsRenderTest(unittest.TestCase):
         self.assertIn("Opus 5.5", html)
         self.assertIn('href="/costs"', html)
         self.assertNotIn("style=", html)
+
+    def test_costs_count_every_day_spent_until_the_person_picks_a_window(self):
+        settings = settings_mod.EngineSettings(time_zone="UTC")
+        now = datetime.now(timezone.utc)
+        long_ago = now - timedelta(days=400)
+
+        def spent(at: datetime, usd: float) -> usage_mod.UsageRecord:
+            return usage_mod.UsageRecord(at, "demo", "eng", "a", "p", "", "claude-opus-5-5", 1, 1, 0, 0, usd)
+        read = [spent(long_ago, 7.0), spent(now, 3.0)]
+
+        def records(cs: Any, since: datetime | None = None, **kw: Any) -> list[usage_mod.UsageRecord]:
+            return [r for r in read if since is None or r.ts >= since]
+        with mock.patch.object(ops.factory_cost, "load"), \
+                mock.patch.object(ops.factory_cost, "evaluate", return_value=(None, [])), \
+                mock.patch.object(ops.factory_cost, "session_records", records):
+            every = ops.costs_view(settings)
+            recent = ops.costs_view(settings, days=30)
+        self.assertEqual((every.days, every.total["cost"], every.by_day[0][0]),
+                         (None, 10.0, long_ago.strftime("%Y-%m-%d")))  # from the first day anything was spent
+        self.assertEqual(len(every.by_day), 401)  # every day of it, the quiet ones too
+        self.assertEqual((recent.days, recent.total["cost"], len(recent.by_day)), (30, 3.0, 30))
+        html = pages.costs_page(settings, every)
+        self.assertIn(f"Since {long_ago.strftime('%Y-%m-%d')} agents used <strong>$10</strong>", html)
+        self.assertIn('<a href="/costs" aria-current="true">All</a>', html)
+        self.assertIn('<a href="/costs?days=30">30 days</a>', html)
+        picked = pages.costs_page(settings, recent, args={"days": "30"})
+        self.assertIn("In the last 30 days agents used <strong>$3.00</strong>", picked)
+        self.assertIn('<a href="/costs?days=30" aria-current="true">30 days</a>', picked)
+        self.assertIn('href="/costs?days=30&amp;by=model"', picked)  # the list's own choices keep the window
 
 
 class ProjectsListTest(unittest.TestCase):
@@ -1500,6 +1559,18 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
                     {"run": "nope", "seq": 1, "name": "plan.md"}):
             self.assertEqual(self.get("/kept?" + urlencode(bad))[0], 404, bad)
 
+    def test_the_flows_of_one_project_share_one_read_of_its_transcripts(self):
+        (self.repo / ".factory/processes/caller.json").write_text(json.dumps(
+            {"name": "Caller", "runs_in": ["session"], "triggers": [{"manual": True}],
+             "steps": [{"id": "last", "block": "factory:verify"}]}))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "a second flow", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        with mock.patch.object(ops, "flow_usage", wraps=ops.flow_usage) as read:
+            for process in ("feature", "caller", "feature"):
+                self.assertEqual(self.get(f"/flow?project=local/demo&process={process}")[0], 200)
+        self.assertEqual([c.args[1:] for c in read.call_args_list], [("local/demo",)])  # one read, by the project
+
     def test_a_draft_change_never_reads_the_transcripts_again(self):
         self.assertEqual(self.get("/flow?project=local/demo&process=feature")[0], 200)  # the one slow read
         with mock.patch.object(ops, "flow_usage", side_effect=AssertionError("read again")) as read:
@@ -1598,6 +1669,23 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertIn("2 changes not published", page)
         self.assertNotIn('id="step-pair.one"', page)
 
+    def test_the_flow_page_shows_what_sdlc_check_says_of_it(self):
+        """A finding is seen where the flow is managed: the page and the API read it from the one check."""
+        (self.repo / ".claude/skills/tidy").mkdir(parents=True)
+        (self.repo / ".claude/skills/tidy/SKILL.md").write_text(
+            "---\nname: tidy\ndescription: Tidies. Use when asked.\n---\n\nRun `make lint` before you finish.\n")
+        (self.repo / ".factory/processes/tidy.json").write_text(json.dumps({
+            "name": "Tidy", "runs_in": ["session"], "triggers": [{"manual": True}],
+            "steps": [{"id": "tidy", "block": "skill:tidy", "after": [{"name": "lint", "run": "make lint"}]}]}))
+        git("add", "-A", cwd=self.repo)
+        git("commit", "-q", "-m", "tidy", cwd=self.repo)
+        git("push", "-q", "origin", "main", cwd=self.repo)
+        status, _, body = self.get("/flow?project=local/demo&process=tidy")
+        self.assertEqual(status, 200, body)
+        self.assertIn("says of this flow, as merged", body)
+        self.assertIn("which the step&#x27;s after action (lint) already runs", body)
+        self.assertEqual(len(ops.flow_view(settings_mod.load(), "local/demo", "tidy").findings["warnings"]), 1)
+
     def test_add_a_flow_from_the_repos_skills_through_a_preview_and_a_pr(self):
         for skill in ("write-plan", "ship-it"):
             (self.repo / ".claude/skills" / skill).mkdir(parents=True)
@@ -1610,6 +1698,12 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 200, body)
         self.assertIn('<code>write-plan</code></td><td data-label="What it does">Does write-plan.</td>', body)
         self.assertIn("<code>approve</code>", body)
+        self.assertIn("<code>factory:skillcheck</code>", body)  # what code can do is a script step (rules §7)
+        status, _, body = self.get("/confirm?" + urlencode({"action": "sdlc-init", "project": "local/demo",
+                                                           "process": "tidy", "name": "T",
+                                                           "steps": "write-plan, factory:skillcheck"}))
+        self.assertEqual(status, 200, body)
+        self.assertIn("Code: Skillcheck", body)  # a script step, by its block's name
         # a step that is no skill of the repo, and a flow that exists, are refused on the preview
         for steps, process in (("write-plan,nope", "quick"), ("write-plan", "feature")):
             status, _, _ = self.get("/confirm?" + urlencode({"action": "sdlc-init", "project": "local/demo", "process": process,
@@ -1620,6 +1714,10 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 303)
         status, _, body = self.get(headers["location"])
         self.assertIn("Agent, on its own context · Haiku", body)
+        # each step is named by its block: the PR step every flow ends with is code opening the PR, not a verify check
+        self.assertIn("You decide", body)
+        self.assertIn("Code: Open the PR", body)
+        self.assertNotIn("[verify] commands", body)
         self.assertNotIn('"create"', self.gh_log.read_text())
         body = self.follow("sdlc-init", confirmed="yes", **fields)
         self.assertIn("PR opened", body)  # on the project's Setup, where the flow will show

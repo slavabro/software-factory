@@ -27,6 +27,7 @@ from . import bindings as bindings_mod, targets
 from .bindings import Bindings
 from .tasks.settings import TaskSettings
 from .tasks.store import Feed
+from .ui.listview import ALL
 
 VIEWS = ("board", "list", "plan")
 LANES = ("bucket", "department", "kind", "priority", "none")
@@ -50,7 +51,7 @@ class Filters:
     blocked: bool = False
     in_flow: bool = False
     has_pr: bool = False
-    days: int = DONE_DAYS
+    days: int | None = DONE_DAYS  # Done and Dropped from the last this many days; None: every one (`all`)
     lanes: str = "bucket"
     sort: str = "key"
     fold: tuple[str, ...] = ()  # lanes folded to their header
@@ -67,7 +68,8 @@ class Filters:
             department=str(query.get("department", "")), bucket=str(query.get("bucket", "")),
             priority=str(query.get("priority", "")), size=str(query.get("size", "")),
             column=str(query.get("column", "")), blocked=flag("blocked"), in_flow=flag("in_flow"),
-            has_pr=flag("has_pr"), days=int(days) if days.isdigit() and 0 < int(days) <= 3650 else DONE_DAYS,
+            has_pr=flag("has_pr"),
+            days=None if days == ALL else int(days) if days.isdigit() and int(days) > 0 else DONE_DAYS,
             lanes=query.get("lanes", "") if query.get("lanes") in LANES else "bucket",
             sort=query.get("sort", "") if query.get("sort", "").lstrip("-") in SORTS else "key",
             fold=tuple(f for f in str(query.get("fold", "")).split(",") if f))
@@ -81,7 +83,7 @@ class Filters:
             if value == default:
                 continue
             out[f.name] = ("1" if value else "") if isinstance(value, bool) else ",".join(value) if isinstance(
-                value, tuple) else str(value)
+                value, tuple) else ALL if value is None else str(value)
         return {k: v for k, v in out.items() if v}
 
     @property
@@ -376,11 +378,11 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
     all_cards = [replace(c, blocked=tuple((k, t, placed.get(k, w)) for k, t, w in c.blocked)) if c.blocked else c
                  for c in all_cards]
 
-    cutoff = now - dt.timedelta(days=filters.days)
+    cutoff = None if filters.days is None else now - dt.timedelta(days=filters.days)
 
     def keep(c: Card) -> bool:
         t, f = c.task, filters
-        if c.column in ("done", "dropped") and (_ts(t.closed or t.updated) or now) < cutoff:
+        if cutoff and c.column in ("done", "dropped") and (_ts(t.closed or t.updated) or now) < cutoff:
             return False
         if f.q and not all(w in f"{t.key} #{t.key} {t.title}".lower() for w in f.q.lower().split()):
             return False

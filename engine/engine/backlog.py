@@ -28,8 +28,8 @@ from engine.factory import dispatch as factory_dispatch
 from engine.factory import org as factory_org
 from engine.factory import runlog as factory_runlog
 from engine.factory import tasks_form, tasks_port, tasks_settings, tasks_store
-from engine.models import FlowRef
-from engine.recorded import recorded
+from engine.models import FeedRef, FlowRef
+from engine.recorded import confirmed
 from engine.settings import EngineSettings
 
 Who = ops.Who
@@ -98,9 +98,16 @@ def dispatch_queue(settings: EngineSettings, project_id: str, runs: list[Any] | 
             raise ops.OpError(str(e)) from None
 
 
-def dispatch_passed_over(project_id: str) -> dict[str, str]:
+def dispatch_flow(settings: EngineSettings, project_id: str) -> str:
+    """The project's dispatch flow, as merged (dispatch.flow_id: found by its starting step); "" when it has none."""
+    _, ref = _project(settings, project_id)
+    with flow_acts.merged(ref) as project:
+        return str(factory_dispatch.flow_id(project))
+
+
+def dispatch_passed_over(project_id: str, flow_id: str) -> dict[str, str]:
     """Task -> why the last triage left it, for the strip."""
-    return dict(factory_dispatch.passed_over(project_id, datetime.now(timezone.utc)))
+    return dict(factory_dispatch.passed_over(project_id, flow_id, datetime.now(timezone.utc)))
 
 
 def runnable(view: BoardView, card: Any) -> list[tuple[Any, bool]]:
@@ -251,22 +258,15 @@ async def settings_save(client: Client, settings: EngineSettings, project_id: st
 
 # ---- feeds ------------------------------------------------------------------------------------------------------
 
-def _tried(project_id: str) -> tuple[str, str]:
-    """When the project's tracker was last read, and last failed to be: either one moving is a read that ended."""
-    feed = tasks_store.TaskStore().feed(project_id)
-    return (feed.read_at, feed.error_at) if feed else ("", "")
-
-
 async def poke(client: Client, settings: EngineSettings, project_id: str, full: bool = False, who: Who = "cli") -> str:
     """Ask the project's feed to read its tracker now (a full read with `full`)."""
     from engine import feeds
 
     _project(settings, project_id)  # a project the engine serves
-    before = _tried(project_id)
     if not await feeds.poke(client, settings, "tasks", project_id, full):
         started = await feeds.ensure(client, settings)  # not running yet: started, and it reads at once
         if not any(line.startswith(f"feed {project_id}/tasks") for line in started):
             raise ops.OpError(f"{project_id} has no feed: its default branch keeps no tasks in a tracker") from None
     ops.log_action(settings, who, "feed-read", project_id, None, "full" if full else "changes")
-    done = await recorded(lambda: _tried(project_id) != before)
+    done = await confirmed(client, FeedRef(project_id=project_id, kind="tasks").workflow_id)
     return f"{project_id}: {'read' if done else 'reading'} {'everything' if full else 'what changed'}"

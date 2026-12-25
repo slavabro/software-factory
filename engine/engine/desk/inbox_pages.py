@@ -25,7 +25,6 @@ from .pages import (INBOX, Col, OUTCOME_LABELS, alert, answered_html, confirm_bu
                     notice, project_label, report_url, run_url_of, since_words, subject_html, table, trust_words, unread as unread_html, being_read, when)
 
 FILTERS = (("project", "Project"), ("step_name", "Decision"))  # the address's keys: an answer keeps them (server.py)
-SEARCH_FROM = 8  # a list this long gets a box to search it
 ANSWERS = ("approved", "revise", "changes", "rejected", "answered", "continue", "stop")
 NEEDS_WORDS = {"revise": "Revise…", "changes": "Ask for changes…", "answered": "Answer…"}
 DISCUSS = "factory engine flow discuss"  # the command a discussion is opened with, on the engine's machine
@@ -106,12 +105,15 @@ def _choices(item: dict[str, Any], form: str, then: str = "", keep: str = "", at
         out += ui.reveal(NEEDS_WORDS[outcome], _form(item, form, then, keep, outcome, words, OUTCOME_LABELS[outcome]))
         if outcome == "revise" and item.get("discuss") and not row:
             out += _discuss(item, form, then, keep)
-    if "continue" in outcomes:  # a step past its time budget: on in its own session, with a fresh budget
-        out += _form(item, form, then, keep, "continue", "", OUTCOME_LABELS["continue"], css)
+    if "continue" in outcomes:  # a step past its time budget: on in its own session, with a fresh budget; overdue: wait
+        out += _form(item, form, then, keep, "continue", "", "Keep waiting" if item.get("working")
+                     else OUTCOME_LABELS["continue"], css)
     if row:
         return out + link(row, "More answers")
     if "stop" in outcomes:
-        sure = f'<p>Stop “{e(item["step_name"])}”? The step fails, past its time budget.</p>'
+        name = e(item["step_name"])
+        sure = (f'<p>Stop this run? Its session in “{name}” is stopped and the run ends stopped.</p>'
+                if item.get("working") else f'<p>Stop “{name}”? The step fails, past its time budget.</p>')
         out += ui.reveal("Stop…", _form(item, form, then, keep, "stop", sure, "Yes, stop", " class=danger"))
     if "rejected" in outcomes:
         sure = f'<p>Reject “{e(item["step_name"])}” for this run?</p>'
@@ -380,14 +382,18 @@ def support_html(boards: Sequence[service.Board], settings: EngineSettings, chos
             + (ui.reveal("What support may do", may) if may else "") + "</section>")
 
 
-def answered_part(got: Reading[list[dict[str, Any]]], settings: EngineSettings) -> str:
-    """What was answered lately, folded; before its first read comes back, being read or why it couldn't be. A live
-    region: the page asks again while it is being read, so "Reading…" never stays until a reload."""
+def answered_part(got: Reading[list[dict[str, Any]]], settings: EngineSettings, days: int | None = None,
+                  chosen: dict[str, str] | None = None) -> str:
+    """What was answered, every one or in the window the person picked (`days`), folded and open once they picked one;
+    before its first read comes back, being read or why it couldn't be. A live region: the page asks again while it is
+    being read, so "Reading…" never stays until a reload."""
+    title = "Answered" if days is None else f"Answered {ui_list.window_words(days)}"
+    pick = ui.windows(INBOX, {**(chosen or {}), **({"days": str(days)} if days else {})}, days)
     if got.value is not None:
-        fold = details("Answered lately", answered_html(got.value, settings), str(len(got.value)))
+        fold = details(title, pick + answered_html(got.value, settings, days), str(len(got.value)), open_=days is not None)
     else:
         said = unread_html(got.error) if got.error else being_read("the action log")
-        fold = details("Answered lately", f"<p>{said}</p>", "—")
+        fold = details(title, f"{pick}<p>{said}</p>", "—", open_=days is not None)
     return live_region("answered", every(got), fold)
 
 
@@ -395,10 +401,10 @@ def inbox_page(settings: EngineSettings, items: list[dict[str, Any]],
                answered: list[dict[str, Any]] | Reading[list[dict[str, Any]]], form: str = "",
                notice_html: str = "", chosen: dict[str, str] | None = None, open_: str = "",
                detail: dict[str, Any] | None = None, titles: dict[tuple[str, str], str] | None = None,
-               support: Sequence[service.Board] = (), unread: str = "") -> str:
+               support: Sequence[service.Board] = (), unread: str = "", answered_days: int | None = None) -> str:
     """The finding, the queue (narrowed as asked), the open support cases, the open decision's panel, then what was
-    answered lately. `answered`: those decisions, or the kept read of them (with no value yet: being read, or why it
-    couldn't be; never "nothing answered"). `unread`: why what waits could not be read (no queue was ever read):
+    answered (every one, or in the person's window `answered_days`). `answered`: those decisions, or the kept read of
+    them (with no value yet: being read, or why it couldn't be; never "nothing answered"). `unread`: why what waits could not be read (no queue was ever read):
     unknown, never "nothing"."""
     chosen, titles = chosen or {}, titles or {}
     items = [{"machine": settings.machine} | i for i in items]  # where a discussion opens: the engine's machine
@@ -425,7 +431,8 @@ def inbox_page(settings: EngineSettings, items: list[dict[str, Any]],
     body = (notice_html + lede(f"{finding} {explain}") + tools
             + inbox_html(shown, linked=False, titles=titles, chosen=chosen, current=open_, form=form)
             + support_html(support, settings, chosen, form))
-    body += answered_part(answered if isinstance(answered, Reading) else Reading(answered, 0.0), settings)
+    body += answered_part(answered if isinstance(answered, Reading) else Reading(answered, 0.0), settings, answered_days,
+                          chosen)
     found = next((i for i in shown if key_of(i) == open_ and not i.get("unread")), None)
     if found is not None:
         body += panel(found, detail or {}, shown, chosen, titles, form)

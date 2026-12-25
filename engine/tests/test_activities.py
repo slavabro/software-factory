@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import os
 import tempfile
-import itertools
 import json
 import signal
 import subprocess
@@ -193,24 +192,9 @@ result = "claude-stream"
         self.addCleanup(tmp.cleanup)
         self.env = ActivityEnvironment()
         plan = Plan(self.repo, "qa-20261113-stream")
-        self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt, budget_minutes=1)
+        self.step = StepInput(repo=str(self.repo), paths=plan.paths, prompt=plan.prompt)
         await self.env.run(repo_acts.prepare_worktree, self.step)
         return Path(plan.paths.log).with_suffix(".agent.md")
-
-    async def test_an_agent_past_its_budget_is_stopped_once_and_keeps_what_it_did(self):
-        digest = await self.streaming("sleep 60")
-        clock = itertools.chain([0.0], itertools.repeat(10_000.0))  # the budget is spent at the first check: no test sleeps
-        began = time.monotonic()
-        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.3), mock.patch.object(agent, "CLOCK", lambda: next(clock)):
-            with self.assertRaises(ApplicationError) as caught:
-                await self.env.run(agent.run_agent_session, self.step)
-        self.assertLess(time.monotonic() - began, 10)  # the stop lands within a heartbeat of the budget, not a minute later
-        self.assertEqual((caught.exception.type, caught.exception.non_retryable), ("AgentOverBudget", True))
-        self.assertIn("1-minute budget", str(caught.exception))
-        text = digest.read_text()
-        self.assertTrue(text.startswith("## attempt 1"), text)
-        for want in ("Building now.", "Stopped: it ran past its 1-minute budget and was stopped.", "`make build`"):
-            self.assertIn(want, text)
 
     async def test_a_cancelled_step_keeps_what_it_did_and_says_it_was_cancelled(self):
         digest = await self.streaming("sleep 60")
@@ -386,6 +370,40 @@ result = "claude-stream"
         self.assertEqual((got.ok, got.status), (True, "blocked"))
         self.assertIn("`plan` failed the same way again", got.question)
 
+    async def test_a_call_past_its_own_declared_timeout_asks_once_and_hearing_again_withdraws_it(self):
+        """What the session was last heard doing is kept for the faces. A call that declared its own timeout and passed
+        it with nothing heard is overdue: the person is asked once, stop or keep waiting, and the run does not wait on
+        them; the session heard again withdraws the question. No bound of ours."""
+        import shlex
+
+        slow = json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": "make all", "timeout": 200}}]}})
+        done = json.dumps({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "1", "content": "ok"}]}})
+        script = (f"printf '%s\\n' {shlex.quote(slow)}; " + 'while [ ! -f "$GO" ]; do sleep 0.05; done; '
+                  f"printf '%s\\n' {shlex.quote(done)}; " + 'while [ ! -f "$GO.2" ]; do sleep 0.05; done')
+        step, _, go = await self.kept_session(script, keys='result = "claude-stream"\n' + SESSION_KEYS, result="")
+        run = runlog.start("local/demo", str(self.repo), "qa")
+        runlog.begin(run.id, "plan")
+        step = step.model_copy(update={"run_id": run.id})
+
+        async def until(check: Callable[[], bool]) -> None:
+            while not check():
+                await asyncio.sleep(0.05)
+
+        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.1):
+            task = asyncio.create_task(self.env.run(agent.run_agent_session, step))
+            await asyncio.wait_for(until(lambda: agentsession.waiting_kind(run.id, "plan") == agentsession.OVERDUE), 60)
+            self.assertIn("a Bash call in flight: make all", agentsession.asked(run.id, "plan"))
+            self.assertTrue((agentsession.heard(run.id, "plan") or {}).get("overdue"))
+            self.assertEqual(len(agentsession.asks(run.id, "plan")), 1)  # once for that call
+            go.write_text("")
+            await asyncio.wait_for(until(lambda: not agentsession.asked(run.id, "plan")), 60)
+            self.assertEqual(agentsession.asks(run.id, "plan"), [])  # withdrawn: no one's wait
+            self.assertEqual((agentsession.heard(run.id, "plan") or {}).get("what"), "waiting on the model")
+            Path(str(go) + ".2").write_text("")
+            await asyncio.wait_for(task, 60)
+
     async def test_a_resume_that_failed_after_changing_a_file_does_not_run_again(self):
         for body, runs in (("echo half > changed.txt; exit 5", 1), ("exit 5", 2)):  # nothing changed: once more, fresh
             with self.subTest(body=body):
@@ -474,11 +492,49 @@ class ProcessTest(unittest.TestCase):
     def test_one_session_per_worktree(self):
         with tempfile.TemporaryDirectory() as tmp:
             first, second = process.WorktreeLock(Path(tmp)), process.WorktreeLock(Path(tmp))
-            self.assertTrue(first.acquire(timeout=1))
-            self.assertFalse(second.acquire(timeout=0.5))
+            self.assertTrue(first.acquire())
+            self.assertFalse(second.acquire())
             first.release()
-            self.assertTrue(second.acquire(timeout=1))
+            self.assertTrue(second.acquire())
             second.release()
+
+    def test_a_session_waits_for_the_one_holding_its_worktree_until_that_one_ends_with_no_time_of_its_own(self):
+        """The earlier session's end releases the lock (flock): that event, not a number of seconds, lets the next
+        one in; meanwhile it beats, so the server and a person see it is alive and can stop it."""
+        import asyncio
+        import inspect
+
+        self.assertNotIn("timeout", inspect.signature(process.WorktreeLock.acquire).parameters)
+        self.assertFalse(hasattr(agent, "LOCK_WAIT"))
+
+        async def go(tmp: str) -> None:
+            first, second = process.WorktreeLock(Path(tmp)), process.WorktreeLock(Path(tmp))
+            self.assertTrue(first.acquire())
+            beats: list[int] = []
+            waiting = asyncio.create_task(second.held(lambda: beats.append(1), every=0.05))
+            await asyncio.sleep(0.3)
+            self.assertFalse(waiting.done())
+            self.assertTrue(beats)  # alive while it waits
+            first.release()
+            await asyncio.wait_for(waiting, 5)
+            self.assertFalse(process.WorktreeLock(Path(tmp)).acquire())  # the second holds it now
+            second.release()
+            # stopped while it waits: it never holds the worktree afterwards
+            self.assertTrue(first.acquire())
+            third = process.WorktreeLock(Path(tmp))
+            stopped = asyncio.create_task(third.held(lambda: None, every=0.05))
+            await asyncio.sleep(0.1)
+            stopped.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await stopped
+            first.release()
+            await asyncio.sleep(0.2)
+            fourth = process.WorktreeLock(Path(tmp))
+            self.assertTrue(fourth.acquire())
+            fourth.release()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(go(tmp))
 
 class BuildIdTest(unittest.TestCase):
     def test_stable_and_blind_to_tests_and_caches(self):

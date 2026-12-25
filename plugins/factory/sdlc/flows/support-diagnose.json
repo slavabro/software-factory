@@ -5,7 +5,6 @@
   "runs_in": ["engine"],
   "parallel": true,
   "triggers": [{"event": "support.due"}],
-  "limits": {"budget_usd": 3},
   "steps": [
     {"id": "open", "block": "factory:support-open", "stage": "Triage", "makes": ["case.md"], "exits": {"nothing": "end"}},
     {"id": "triage", "block": "factory:support-triage", "description": "Triage the case",

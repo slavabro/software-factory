@@ -7,6 +7,7 @@ deterministic commands around its steps. The one record every executor writes (a
     set_subject(run_id, target, subject)        what a run acts on, once it has it (a run that made its task)
     set_workflow(run_id, workflow) / hold(run_id, why)   the engine's workflow running it; what it waits for besides a
                                                 step ("spend": its next agent step waits for the spend switch)
+    of_workflow(workflow) -> Run | None         the run a workflow runs, by its id (a face reads back what it started)
     await_event(run_id, events, match) / waiting(run)   its open script step waits for an event (held "event")
     begin(run_id, step, model) -> StepRow       a step starts (its attempt counted); one step is open at a time
     end(run_id, result) -> StepRow              the open step ends: ok, failed, or a human step's outcome
@@ -37,7 +38,7 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -69,8 +70,8 @@ CREATE INDEX IF NOT EXISTS runs_recent ON runs(project, started);  -- a project'
 CREATE INDEX IF NOT EXISTS runs_started ON runs(started);  -- the latest runs, runs since (recent, started_since)
 CREATE INDEX IF NOT EXISTS runs_open ON runs(started) WHERE ended IS NULL;  -- the open runs (open_runs: wake, places)
 CREATE INDEX IF NOT EXISTS runs_execution ON runs(execution);  -- a workflow's run (started_by, a start's retry)
+CREATE INDEX IF NOT EXISTS runs_workflow ON runs(workflow);  -- the run a face started (of_workflow)
 CREATE INDEX IF NOT EXISTS hooks_run ON hooks(run, seq);  -- a run's hooks (hooks, waits, woke)
-CREATE INDEX IF NOT EXISTS runs_workflow ON runs(workflow);  -- the run a workflow started (find workflow=)
 CREATE INDEX IF NOT EXISTS runs_handover ON runs(json_extract(data, '$.handover'));  -- a handover's run (find data=)
 """
 BILLING = ("plan", "billed")  # plan: the principal's subscription (an equivalent cost); billed: pay per call
@@ -214,9 +215,14 @@ class Slots:
     code keeps it. It is recorded waiting for one (`start`), and again when it goes on after a person's answer or an
     event to a step that needs the code (`wait_for_place`) or is resumed (`reopen`): before its first step that works
     it takes one (`take`), or waits its turn."""
-    project: int
+    project: int | None  # the project's own ([dispatch] max_parallel); None: only the machine's bounds it
     machine: int
     waiting: frozenset[str] = frozenset()
+
+    @property
+    def limit(self) -> int:
+        """How many of the project's runs may work at once: its own count, never more than the machine's."""
+        return self.machine if self.project is None else min(self.project, self.machine)
 
     def holds(self, run: Run) -> bool:
         return (bool(run.data.get(SLOT)) and run.data.get(SLOT) != AWAY and not run.ended
@@ -236,7 +242,7 @@ class Slots:
 
     def free(self, runs: list[Run], project: str) -> int:
         """The places no run holds and none waits for: what a new start would get at once."""
-        return max(0, min(self.project - self.used(runs, project) - len(self.queue(runs, project)),
+        return max(0, min(self.limit - self.used(runs, project) - len(self.queue(runs, project)),
                           self.machine - self.used(runs) - len(self.queue(runs))))
 
 
@@ -358,7 +364,7 @@ def take(run_id: str, slots: Slots) -> Place:
         others = [r for r in runs if r.id != run_id]
         ahead = [r for r in slots.queue(others) if turn(r) < turn(run)]
         mine = slots.holders(others, run.project)
-        if len(mine) + sum(r.project == run.project for r in ahead) >= slots.project:
+        if slots.project is not None and len(mine) + sum(r.project == run.project for r in ahead) >= slots.project:
             place = Place(False, tuple(mine), sum(r.project == run.project for r in ahead), "project")
         elif slots.used(others) + len(ahead) >= slots.machine:
             place = Place(False, tuple(slots.holders(others)), len(ahead), "machine")
@@ -417,7 +423,8 @@ def _load(con: sqlite3.Connection, row: tuple) -> Run:
     return _loads(con, [row])[0]
 
 
-FIND_BY = ("process", "target", "subject", "executor", "workflow", "execution")  # columns `find` matches, each indexed
+FIND_BY = ("process", "target", "subject", "executor", "execution")  # columns `find` matches, each indexed
+# (a workflow's run is Temporal's to say: the flow workflow's `status` query names it)
 FIND_DATA = ("handover",)  # keys of a run's data `find` matches (runs_handover)
 
 
@@ -473,6 +480,32 @@ def each(project: str = "", *, since: dt.datetime | str | None = None, data: dic
             yield _load(con, row)
     finally:
         con.close()
+
+
+def latest_subjects(project: str, processes: Sequence[str], target: str, before: dt.datetime | str,
+                    count: int) -> list[tuple[str, str]]:
+    """The last `count` subjects on `target` that runs of these processes started on before `before`, by when the
+    first of them started: (subject, that start), oldest first, the later name last on the same start. A refused
+    start (skipped) and a run on no subject are not counted. Read newest first through the indexes (runs_recent for
+    the order, runs_subject to tell a subject's first run), stopping at the `count`-th: the work grows with the
+    runs since the window began, never with the log's history."""
+    if not processes or count <= 0:
+        return []
+    when = dt.datetime.fromisoformat(before) if isinstance(before, str) else before
+    marks = ", ".join("?" * len(processes))
+    sql = (f"SELECT DISTINCT subject, started FROM runs r WHERE project=? AND target=? AND subject != '' "
+           f"AND process IN ({marks}) AND result IS NOT 'skipped' AND started < ? AND NOT EXISTS ("
+           f"SELECT 1 FROM runs e WHERE e.project=r.project AND e.target=r.target AND e.subject=r.subject "
+           f"AND e.process IN ({marks}) AND e.result IS NOT 'skipped' AND e.started < r.started) "
+           "ORDER BY started DESC, subject DESC LIMIT ?")
+    con = connect()
+    try:
+        rows = con.execute(sql, [project, target, *processes,
+                                 when.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"),
+                                 *processes, count]).fetchall()
+    finally:
+        con.close()
+    return [(subject, started) for subject, started in reversed(rows)]
 
 
 def get(run_id: str) -> Run | None:
@@ -650,6 +683,18 @@ def started_by(execution: str) -> Run | None:
         con.close()
 
 
+def of_workflow(workflow: str) -> Run | None:
+    """The run the engine's workflow `workflow` (its id) runs; None while it has not recorded it. By key: it reads
+    one run, however long the log."""
+    con = connect()
+    try:
+        row = con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE workflow=? ORDER BY started DESC LIMIT 1",
+                          (workflow,)).fetchone()
+        return _load(con, row) if row else None
+    finally:
+        con.close()
+
+
 def set_workflow(run_id: str, workflow: str) -> None:
     """The engine's workflow that runs it (a signal reaches the run through it)."""
     _set(run_id, workflow=workflow)
@@ -739,9 +784,8 @@ def woke(run_id: str, seq: int, event: str, at: str = "") -> None:
 
 
 WAITED = "waited"  # a hook phase: inside an agent step, a person's answer to its question was waited for (`seconds`)
-GRANTED = "granted"  # a hook phase: a person gave the step one more time budget in this run (flow.budget_left)
 WOKE = "woke"  # a hook phase: the event a step waited for came; its time is the event's own, its seconds the lag to hear it
-NOT_CHECKS = (WAITED, GRANTED, WOKE)  # hook phases that record a step's time, not a command it ran
+NOT_CHECKS = (WAITED, WOKE)  # hook phases that record a step's time, not a command it ran
 
 
 def checks(hooks: list[dict]) -> list[dict]:
@@ -805,6 +849,19 @@ def output_end(run_id: str, seq: int, **found: Any) -> None:
         con.commit()
     finally:
         con.close()
+
+
+def outputs_of(run_ids: Iterable[str]) -> dict[tuple[str, int], dict[str, Any]]:
+    """Every step attempt's outputs in these runs: (run id, step seq) → its row, as `outputs` gives it. One query
+    for the lot, whatever their number (the ids go in as one JSON value)."""
+    con = connect()
+    try:
+        rows = con.execute(f"SELECT run, {', '.join(OUTPUT_COLUMNS)} FROM outputs WHERE run IN "
+                           "(SELECT value FROM json_each(?))", (json.dumps(list(run_ids)),)).fetchall()
+    finally:
+        con.close()
+    return {(row[0], row[1]): {k: json.loads(v or "[]") if k in _JSON_COLUMNS else v
+                               for k, v in zip(OUTPUT_COLUMNS, row[1:])} for row in rows}
 
 
 def outputs(run_id: str) -> list[dict[str, Any]]:
@@ -1014,6 +1071,28 @@ def started_since(when: dt.datetime) -> list[Run]:
 
 def runs(project: str, process: str | None = None, since: dt.datetime | None = None) -> list[Run]:
     return find(project, since=since, **({"process": process} if process else {}))
+
+
+def reasons_of(run_ids: Iterable[str]) -> dict[tuple[str, int], str]:
+    """The words kept with each step attempt of these runs, as `reasons` gives them; one query for the lot."""
+    con = connect()
+    try:
+        return {(run, seq): note for run, seq, note in con.execute(
+            "SELECT run, seq, note FROM outputs WHERE note != '' AND run IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(run_ids)),)).fetchall()}
+    finally:
+        con.close()
+
+
+def runs_on(project: str, target: str, subject: str) -> list[Run]:
+    """Every run of a project on one subject (a task), oldest first: one indexed read (runs_subject)."""
+    con = connect()
+    try:
+        return [_load(con, row) for row in con.execute(
+            f"SELECT {RUN_COLUMNS} FROM runs WHERE project=? AND target=? AND subject=? ORDER BY started",
+            (project, target, subject)).fetchall()]
+    finally:
+        con.close()
 
 
 def reasons(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], str]:

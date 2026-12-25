@@ -37,6 +37,7 @@ from typing import Any, Awaitable, Callable, ClassVar, Dict, Mapping, Optional, 
 from temporalio import workflow
 from temporalio.exceptions import ApplicationError, TemporalError
 
+from factory_runtime import fanout
 from factory_runtime.process.errors import definition_error, is_definition_error
 from factory_runtime.process.steps import BUILTIN_STEP_TYPES, StepContext, StepType
 from factory_runtime.process.templates import ConditionError, evaluate_condition
@@ -116,7 +117,8 @@ class ProcessWorkflowBase:
         steps: list[Dict[str, Any]] = process_def["steps"]
 
         if parallel:
-            await asyncio.gather(*(self._run_step(step, input_data) for step in steps))
+            # `at_once:` the process's own count; none: every step at once
+            await fanout.gather(process_def.get("at_once"), (self._run_step(step, input_data) for step in steps))
         else:
             for step in steps:
                 await self._run_step(step, input_data)

@@ -106,9 +106,9 @@ def read(text: str, strict: bool = False) -> tuple[Scope | None, list[str]]:
     """(the scope, the problems) of a design's text. Its files are the Files table's (`table`, their one owner); its
     `## Scope` block, when it has one, holds only `blocked_by`: the tasks that must be done first.
 
-    A design approved before the table owned the list carries `files` in its Scope block (`carrying_files` finds
-    them): read as it was approved, those are its files, so a run in flight keeps what a person approved. `strict`
-    (the check of a design written or edited now) refuses the key: the table is the list."""
+    A design approved before the table owned the list carries `files` in its Scope block: read as it was approved,
+    those are its files, so a run in flight keeps what a person approved. `strict` (the check of a design written or
+    edited now, per run) refuses the key: the table is the list, and nothing scans past designs for it."""
     rows, from_table = table(text)
     problems: list[str] = []
     keys: list[str] = []
@@ -145,17 +145,35 @@ def read(text: str, strict: bool = False) -> tuple[Scope | None, list[str]]:
                  tuple(dict.fromkeys(keys))), []
 
 
-def carrying_files(cfg: config_mod.Config) -> list[str]:
-    """The project's designs whose Scope block still lists `files` (written before the Files table owned the list),
-    for `factory sdlc check` to name: each is read as approved, and moves its list to the table when next edited."""
-    found = []
-    pattern = designs_pattern(cfg).replace("{key}", "*").replace("{slug}", "*")
-    for path in sorted(cfg.root.glob(pattern)):
-        text = path.read_text(errors="replace")
-        blocks = BLOCK.findall(section(text, HEADING)) if HEADING.search(text) else []
-        if blocks and re.search(r"^\s*files\s*=", blocks[0], re.M):
-            found.append(path.relative_to(cfg.root).as_posix())
-    return found
+LISTS = (("Create", "New Files", "new"), ("Modify", "Modified Files", "modified"), ("Delete", "Deleted Files", "deleted"))
+LIST_HEADINGS = re.compile(r"^## (?:New|Modified|Deleted) Files\s*$", re.M)
+TOTALS = re.compile(r"^Totals:.*\n?", re.M)
+AFTER_LISTS = ("## Promises That Change", "## Key Decisions", "## Open Questions", "## Approval")  # review-template.md
+
+
+def review_lists(rows: Sequence[Row]) -> str:
+    """REVIEW.md's file lists, drawn from the Files table: a section per action that has files, each file with its
+    Description (written for the person approving), then the totals."""
+    parts = []
+    for action, heading, _ in LISTS:
+        mine = [r for r in rows if r.action == action]
+        if mine:
+            parts.append(f"## {heading}\n\n" + "".join(f"- `{r.path}`\n  {r.description}\n" for r in mine))
+    totals = ", ".join(f"{sum(r.action == action for r in rows)} {word}" for action, _, word in LISTS)
+    return "\n".join(parts) + f"\nTotals: {totals}\n"
+
+
+def with_lists(review: str, lists: str) -> str:
+    """`review` (a REVIEW.md) with its file lists and totals replaced by `lists`, where the template puts them: before
+    the first of the sections that follow them, else at the end. Everything else stays as written."""
+    text = TOTALS.sub("", review)
+    while found := LIST_HEADINGS.search(text):
+        after = re.search(r"^## ", text[found.end():], re.M)
+        text = text[:found.start()] + (text[found.end() + after.start():] if after else "")
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    at = min((i for h in AFTER_LISTS if (i := text.find(h)) >= 0), default=len(text))
+    head, tail = text[:at].rstrip("\n"), text[at:]
+    return f"{head}\n\n{lists}" + (f"\n{tail}" if tail else "")
 
 
 def rules(cfg: config_mod.Config, files: Iterable[str]) -> list[str]:

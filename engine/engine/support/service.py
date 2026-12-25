@@ -19,6 +19,7 @@ from temporalio.common import WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from factory_runtime import fanout
 from factory_runtime.support.bindings.sqlite.store import SqliteCaseLog
 from factory_runtime.support.core import evidence, model
 from factory_runtime.support.core.operations import Operation, mode
@@ -68,7 +69,7 @@ def _run_says(settings: EngineSettings, run_id: str, lines: int) -> str:
         tail = log.read_text(errors="replace").splitlines()[-lines:]
     except OSError:
         tail = ["(it left no engine log)"]
-    return "\n".join([f"run {run_id}: {runlog.why(run) or run.result or 'open'}", *tail])
+    return "\n".join([f"run {run_id}: {runlog.why(run) or run.result or 'open'} (its whole log: {log})", *tail])
 
 
 def _log_text(settings: EngineSettings, root: Path, cfg: Any, case: model.Case, attempts: list[model.Attempt]) -> str:
@@ -492,4 +493,5 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
     on = settings_mod.load().unattended
     wakes = await asyncio.to_thread(support.sweep, cfg.project, known, now, on)
     # each start is waited for until its run is recorded or refused: side by side, so one slow start holds none back
-    return said + list(await asyncio.gather(*(_start(client, settings, repo, cfg, support, wake, now) for wake in wakes)))
+    return said + await fanout.gather(settings.at_once.temporal,
+                                      (_start(client, settings, repo, cfg, support, wake, now) for wake in wakes))

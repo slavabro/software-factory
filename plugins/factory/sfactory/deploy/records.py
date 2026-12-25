@@ -17,13 +17,12 @@ superseded (deployed once, replaced since), anything else → running.
 from __future__ import annotations
 
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-from .. import gh
+from .. import atonce, gh
 from .inventory import Entry
 from .model import Rollout, Step
 from .settings import Place
@@ -105,10 +104,7 @@ def github_deployments(root: Path, record_name: str, limit: int = 8) -> list[Rol
         statuses = gh.api(root, f"repos/{{owner}}/{{repo}}/deployments/{d['id']}/statuses?per_page=100") or []
         return rollout_of(d, statuses, pr_of(str(root), str(d.get("sha", ""))))
 
-    if not deployments:
-        return []
-    with ThreadPoolExecutor(max_workers=min(8, len(deployments))) as pool:
-        return list(pool.map(one, deployments))
+    return atonce.run(one, deployments, atonce.machine().remote)
 
 
 CAPABILITIES = {
@@ -131,7 +127,8 @@ class Record(Protocol):
 
     def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]: ...
 
-    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]: ...
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str,
+                wait: bool = False) -> dict[str, str]: ...  # wait: a rollout's, for a deploy already running to end
 
     def paused(self, root: Path, record_name: str) -> str | None: ...
 
@@ -186,7 +183,8 @@ class GitHubDeployments:
     def rollouts(self, root: Path, record_name: str, limit: int) -> list[Rollout]:
         return github_deployments(root, record_name, limit)
 
-    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]:
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str,
+                wait: bool = False) -> dict[str, str]:
         """Ask for `version` on the environment: a deployment of that commit or tag, with who asked and whether it
         rolls back. The deployer does the rest and reports in its statuses. Returns the deployment's id (its rollout's
         `id`, which its progress is read by), its commit and its URL."""
@@ -214,10 +212,7 @@ class GitHubDeployments:
             if len(batch) < 100:
                 break
             page += 1
-        if not names:
-            return []
-        with ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:
-            found = list(pool.map(lambda n: self.entry(root, n), names))
+        found = atonce.run(lambda n: self.entry(root, n), names, atonce.machine().remote)
         return [e for e in found if e is not None and e.environment == environment]
 
     def entry(self, root: Path, record_name: str) -> Entry | None:
@@ -230,9 +225,6 @@ class GitHubDeployments:
         gh.api(root, f"repos/{{owner}}/{{repo}}/environments/{urllib.parse.quote(entry.record_name, safe='')}",
                method="PUT", body={})
         _set_variable(root, entry.record_name, INSTANCE, entry.to_json())
-
-
-REQUEST_WAIT = 90.0  # seconds a request waits for an engine deploy that is already running (inside an activity's two minutes)
 
 
 @dataclass(frozen=True)
@@ -249,13 +241,15 @@ class EngineBuilds:
     name: str = "factory-engine"
     can: frozenset[str] = frozenset({"request", "address"})
 
-    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str) -> dict[str, str]:
-        """Start the deploy of `version`, waiting for one that runs now (REQUEST_WAIT); the deploy's id is the
-        rollout's. enginedeploy.DeployError says why it could not."""
+    def request(self, root: Path, record_name: str, version: str, rollback: bool, by: str,
+                wait: bool = False) -> dict[str, str]:
+        """Start the deploy of `version`; the deploy's id is the rollout's. With `wait` (a rollout's request, whose
+        activity beats meanwhile), one that runs now is waited for until it ends; else it is refused at once.
+        enginedeploy.DeployError says why it could not."""
         from .. import engine as install
         from .. import enginedeploy
 
-        run = enginedeploy.start(install.state_dir(), version, wait=REQUEST_WAIT)
+        run = enginedeploy.start(install.state_dir(), version, wait=wait)
         return {"id": run.deploy_id, "commit": run.commit, "url": ""}
 
     def paused(self, root: Path, record_name: str) -> str | None:

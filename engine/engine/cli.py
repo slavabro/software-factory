@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable
 
 from temporalio.client import Client
 
+from factory_runtime import fanout
 from factory_runtime.temporal import get_client
 from engine import actions, api, discuss, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
@@ -61,12 +62,22 @@ def run_line(run: runlog.Run, waits: ops.Waits | None = None) -> str:
     if run.ended is None and run.held:
         said = runlog.holds_words(run.held, run.data)
         state = status.text("paused", said[:1].upper() + said[1:])
-    return f"{run.project} · {run.process} · {run.subject or run.id}: {state} ({where}, started {run.started[:16]})"
+    line = f"{run.project} · {run.process} · {run.subject or run.id}: {state} ({where}, started {run.started[:16]})"
+    if (heard := ops.run_heard(run)) is not None:  # a session at work: what it was last heard doing, and when
+        line += f" · last heard {heard_words(heard)}"
+    return line
+
+
+def heard_words(heard: ops.Heard) -> str:
+    """"42 min ago: a Bash call in flight", and that it is overdue by the bound its own call declared."""
+    overdue = " (overdue: asked whether to stop it)" if heard.overdue else ""
+    return f"{ui_fmt.duration(heard.seconds)} ago: {heard.what}{overdue}"
 
 
 def schedule_line(s: ops.ScheduleView) -> str:
     state = status.text("paused", f"Paused ({s.note or 'no note'})") if s.paused else status.text("active")
-    return f"{s.schedule_id}: {state}, next {_minutes(s.next_run) or '—'}"
+    last = f", last {_minutes(s.last_run)}" if s.last_run else ", never run"
+    return f"{s.schedule_id}: {state}, next {_minutes(s.next_run) or '—'}{last}"
 
 
 async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Namespace) -> int:
@@ -94,11 +105,12 @@ async def cmd_status(client: Client, settings: EngineSettings, a: argparse.Names
 
 
 def sweep_lines(sweeps: ops.TestServerSweeps) -> list[str]:
-    """The engine's sweeps of leftover test servers in the last day; nothing when there was nothing to stop."""
+    """The engine's sweeps of leftover test servers: every one stopped, and what the latest could not stop; nothing
+    when there was nothing to stop."""
     out = []
     if sweeps.stopped:
         last = datetime.fromisoformat(sweeps.last) if sweeps.last else None
-        out.append(f"test servers: stopped {sweeps.stopped} left behind by test runs that ended, in the last day"
+        out.append(f"test servers: stopped {sweeps.stopped} left behind by test runs that ended"
                    f" (latest {_minutes(last)})")
     for why in sweeps.failed:
         out.append(f"test servers: {status.text('failed', 'Could not stop')} {why}")
@@ -154,7 +166,7 @@ async def cmd_drained(client: Client, settings: EngineSettings, a: argparse.Name
     with no open run pinned to it. Each is read once: one not drained yet is kept, idle, until an upgrade that finds
     it drained. `--json`: {build: {"may_stop", "said"}}, for the upgrade."""
     builds = list(dict.fromkeys(a.build_id))
-    got = dict(zip(builds, await asyncio.gather(*(ops.build_status(client, b) for b in builds))))
+    got = dict(zip(builds, await fanout.gather(settings.at_once.temporal, (ops.build_status(client, b) for b in builds))))
     if a.json:
         print(json.dumps({b: {"may_stop": s.may_stop, "said": _drained_words(s)} for b, s in got.items()}))
     else:
@@ -208,6 +220,29 @@ def cmd_deploy_source(settings: EngineSettings, a: argparse.Namespace) -> int:
     print("keys: " + " · ".join(st.key + (" = " + "|".join(o.value for o in st.options) if st.options else "")
                                 for st in install.enginesource.SETTINGS) + "  (factory engine deploy-source set KEY=VALUE …; "
           "an empty value is the default)")
+    return 0
+
+
+def cmd_at_once(settings: EngineSettings, a: argparse.Namespace) -> int:
+    """Show how many of each kind of work run at once on this machine, or set some (`set KEY=VALUE …`)."""
+    if a.set and a.set[0] != "set":
+        raise ops.OpError("say `at-once` to show them, or `at-once set KEY=VALUE …`")
+    if pairs := a.set[1:]:
+        changes = {}
+        for pair in pairs:
+            key, sep, value = pair.partition("=")
+            if not sep:
+                raise ops.OpError(f"{pair}: say KEY=VALUE (for example `local=4`; `local=` for its default)")
+            changes[key.strip()] = value.strip()
+        change = ops.set_at_once(settings, changes)
+        print("at once " + ("unchanged" if change.before == change.after else "set") + f": {change.after}")
+        print("the engine takes it when it next starts its worker and Desk (factory engine deploy, or a restart)")
+        return 0
+    for s in ops.at_once(settings):
+        value = "every one planned" if s.value is None else str(s.value)
+        how = "set" if s.chosen else f"default: {s.count.derived}"
+        print(f"{s.count.key:<17} {value:<18} {how}  — {s.count.means}")
+    print("change: factory engine at-once set KEY=VALUE …  (an empty value goes back to its default)")
     return 0
 
 
@@ -511,6 +546,8 @@ def parser() -> argparse.ArgumentParser:
     hk.add_argument("action", nargs="?", choices=["new-secret"])
     ds = sub.add_parser("deploy-source", help="where the engine's code comes from, and when it ships by itself")
     ds.add_argument("set", nargs="*", metavar="set KEY=VALUE", help="`set` then the keys to change; none: show it")
+    ao = sub.add_parser("at-once", help="how many of each kind of work run at once on this machine, and their defaults")
+    ao.add_argument("set", nargs="*", metavar="set KEY=VALUE", help="`set` then the counts to change; none: show them")
     dk = sub.add_parser("desk", help="print the link that signs a browser in to the Solo Desk")
     dk.add_argument("--open", action="store_true", help="open it in the browser instead of printing it")
     rp = sub.add_parser("repo", help="add or remove a repo the engine runs flows for")
@@ -630,11 +667,13 @@ async def run(argv: list[str]) -> int:
             else:
                 a.set = []
             return cmd_deploy_source(settings, a)
+        if a.command == "at-once":  # a file change too
+            return cmd_at_once(settings, a)
         if a.command == "spend":  # a file change: works while the server is down
             code = cmd_spend(settings, a)
             if a.state == "on":  # held runs read it again on their own; told at once when the server answers
                 try:
-                    told = await ops.release_held(await get_client(settings.temporal))
+                    told = await ops.release_held(await get_client(settings.temporal), settings)
                     if told:
                         print(f"told {len(told)} held run(s) to go on: " + ", ".join(told))
                 except Exception:  # noqa: BLE001 — the server down: the upkeep pass tells each held run

@@ -17,7 +17,6 @@ from pathlib import Path
 
 from . import gh, runlog
 
-MAX_BYTES = 400_000  # a source file is cut here, with a line saying so
 MAX_COMMITS = 500
 MAX_PRS = 200
 
@@ -173,9 +172,6 @@ def make(name: str, root: Path, run: runlog.Run, dest: Path) -> Path:
         text = source.make(root, run)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise SourceError(f"{name}: {e}") from None
-    data = text.encode()
-    if len(data) > MAX_BYTES:
-        data = data[:MAX_BYTES] + f"\n\n… cut at {MAX_BYTES // 1000} KB\n".encode()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(data)
+    dest.write_text(text)  # whole: the step reads it a part at a time if it must
     return dest

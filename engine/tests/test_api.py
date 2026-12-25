@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import contextlib
-import re
 import io
 import json
 import os
+import re
 import sys
 import time
 from dataclasses import replace
@@ -69,12 +69,30 @@ class TableTest(unittest.TestCase):
         self.assertEqual(api.encode(ops.Change("t", "desk", "spend", "x", 1, 2))["who"], "desk")
 
 
+class ScheduleNoteTest(unittest.TestCase):
+    def test_a_pause_keeps_the_persons_note_whole(self):
+        """Why a schedule is paused, in the person's words: kept as they wrote it, never cut at a count."""
+        said = "the staging database is being moved, " * 40
+        ctx = api.Ctx(mock.Mock(), "cli", lambda op: op(None))
+        with mock.patch.object(ops, "ci_projects", return_value=[(Path("/r"), "local/web")]), \
+                mock.patch.object(ops, "pause", lambda client, settings, sid, note, who: note):
+            got = api._schedule(True)(ctx, {"schedule": "schedule/local/web/flow-nightly", "note": f"  {said}  "})
+        self.assertEqual(got, said.strip())
+
+
 class JsonFieldsTest(unittest.TestCase):
     def test_a_json_body_becomes_fields_without_guessing(self):
         self.assertEqual(api.fields_of({"box-1": False, "box-2": True, "note": None, "n": 3, "s": "x"}),
                          {"box-1": "", "box-2": "on", "n": "3", "s": "x"})  # false is an unticked box, not "False"
         with self.assertRaises(api.Refused):
             api.fields_of({"order": ["pool", "hosted"]})
+
+    def test_a_window_is_every_record_unless_one_is_asked_for_and_a_wrong_one_is_refused(self):
+        self.assertEqual([api._window(p) for p in ({}, {"days": ""}, {"days": "all"}, {"days": "40000"})],
+                         [None, None, None, 40000])  # no ceiling: the window is the asker's
+        for wrong in ("0", "-3", "soon"):
+            with self.assertRaises(api.Refused):
+                api._window({"days": wrong})
 
     def test_a_setting_typed_in_the_flow_picker_reaches_its_project_even_when_both_hold_dots(self):
         _, _, _, _, said = api._ticks({"flow_id": "land-pr", "set.git.example.com/team/app.ci.gate": "build",
@@ -122,6 +140,32 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(self.call("POST", "/api/v1/machines/set", self.act, {"machine": "home-mbp"}, key="k-1")[0],
                          409)  # one key, one request
 
+    def test_a_run_read_names_each_steps_kept_files_and_one_reads_as_text(self):
+        """What a step kept (the tiers' per-case table, a result file) is read here, as the Desk's /kept shows it: by a
+        name the run's record lists, never a path."""
+        from engine.factory import outputs as factory_outputs, runlog as factory_runlog
+        run = factory_runlog.start("local/demo", "/tmp/demo", "fix")
+        factory_runlog.output_begin(run.id, 1, "verify", 1, "")
+        out = factory_outputs.folder(run.id, "verify", 1)
+        (out / "evals").mkdir(parents=True)
+        (out / "tiers.md").write_text("| case | result |\n|---|---|\n| a | pass |\n")
+        (out / "evals" / "aggregate-result.json").write_text('{"cases": []}')
+        factory_runlog.output_end(run.id, 1, kept=factory_outputs.kept(out))
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}", self.read)
+        self.assertEqual((status, [k["name"] for k in got["data"]["outputs"][0]["kept"]]),
+                         (200, ["evals/aggregate-result.json", "tiers.md"]))
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=tiers.md", self.read)
+        self.assertEqual((status, got["data"]["text"]), (200, "| case | result |\n|---|---|\n| a | pass |\n"))
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=evals/aggregate-result.json", self.read)
+        self.assertEqual(got["data"]["text"], '{"cases": []}')
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=tiers.md&offset=2&limit=1", self.read)
+        self.assertEqual((got["data"]["text"], got["data"]["lines"], got["data"]["next_offset"]),
+                         ("|---|---|\n", 3, 3))  # a page of it, and where the next one starts
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=tiers.md&offset=3", self.read)
+        self.assertEqual((got["data"]["text"], got["data"]["next_offset"]), ("| a | pass |\n", 0))  # 0: no more
+        status, _, got = self.call("GET", f"/api/v1/runs/{run.id}/kept/1?name=../../runs.db", self.read)
+        self.assertEqual((status, got["error"]["code"]), (404, "not-found"))
+
     def test_a_preview_changes_nothing_and_the_table_describes_itself(self):
         status, _, out = self.call("POST", "/api/v1/engine/spend/on/preview", self.read, {})
         self.assertEqual((status, out["data"]["unattended"]["after"]), (200, True))
@@ -152,6 +196,31 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.call("POST", path, self.act, {"from": "", "path": ""})  # empty: back to the defaults
         self.assertFalse(install.DEPLOY_SOURCE.exists())
 
+    def test_how_many_run_at_once_is_read_and_set_through_the_one_action_and_empty_is_the_default(self):
+        status, _, out = self.call("GET", "/api/v1/engine/at-once", self.read)
+        got = {c["count"]["key"]: c for c in out["data"]}
+        self.assertEqual((status, got["local"]["chosen"], got["local"]["value"]), (200, False, os.cpu_count() or 1))
+        self.assertEqual((got["temporal"]["value"], got["temporal"]["count"]["derived"]), (None, "every one that is planned"))
+        path = "/api/v1/engine/at-once"
+        status, _, out = self.call("POST", path + "/preview", self.read, {"local": "3"})
+        self.assertEqual((status, out["data"]["Work on this machine"]["after"]), (200, "3"))
+        self.assertEqual(settings_mod.load().at_once.local, os.cpu_count() or 1)  # a preview writes nothing
+        status, _, out = self.call("POST", path, self.act, {"local": "3", "max_parallel": "5"})
+        self.assertEqual((status, out["data"]["action"], out["data"]["who"]), (200, "at-once-setting", "token:script"))
+        self.assertEqual((settings_mod.load().at_once.local, settings_mod.load().max_parallel), (3, 5))
+        for bad in ({"local": "0"}, {"local": "many"}, {"nowhere": "3"}, {}):
+            self.assertEqual(self.call("POST", path, self.act, bad)[0], 400, bad)
+        self.assertEqual(settings_mod.load().at_once.local, 3)  # refused: nothing written
+        self.call("POST", path, self.act, {"local": "", "max_parallel": ""})  # empty: back to the derived defaults
+        self.assertEqual(settings_mod.load().at_once.local, os.cpu_count() or 1)
+        self.assertNotIn("at_once", install.settings())
+        out = io.StringIO()  # the CLI: the same counts, set through the same service
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.cmd_at_once(self.settings, cli.parser().parse_args(["at-once", "set", "streams=2"])), 0)
+            cli.cmd_at_once(self.settings, cli.parser().parse_args(["at-once"]))
+        self.assertEqual(settings_mod.load().at_once.streams, 2)
+        self.assertIn("default: this machine's cores", out.getvalue())
+
     def test_a_feeds_intervals_are_set_through_the_one_action_with_a_preview_that_writes_nothing(self):
         path = "/api/v1/engine/feeds/set"
         body = {"feed": "machine/delivery", "pull_seconds": "20"}
@@ -166,6 +235,36 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
             self.assertEqual(self.call("POST", path, self.act, bad)[0], 400, bad)
         self.assertEqual(settings_mod.load().feeds, {"machine/delivery": {"pull_seconds": 20}})  # refused: nothing written
         self.assertEqual(self.call("GET", "/api/v1/engine/feeds", self.read)[0], 503)  # no engine answering here: said
+
+    def test_the_engines_settings_are_set_through_the_one_action_checked_and_previewed(self):
+        """engine.toml's own keys (api.ENGINE_SET: not those with an action of their own, nor the fleet's identity):
+        each typed by its default, an empty one back to its default, a field that holds left out, the Desk's address
+        check refused before anything is written; the deploy source is read back as its values."""
+        self.assertNotIn("machine", api.ENGINE_SET)
+        self.assertNotIn("repos", api.ENGINE_SET)
+        self.assertNotIn("max_parallel", api.ENGINE_SET)  # how many at once: at-once-set
+        self.assertIn("world_pause_seconds", api.ENGINE_SET)
+        path = "/api/v1/engine/settings"
+        status, _, out = self.call("POST", path + "/preview", self.read, {"world_pause_seconds": "3", "listen": "127.0.0.1:9000"})
+        self.assertEqual(status, 200)
+        self.assertEqual({r["what"]: r["after"] for r in out["data"]["changes"]},
+                         {"world_pause_seconds": "3", "listen": "127.0.0.1:9000 (once the engine restarts)"})
+        self.assertNotIn("world_pause_seconds", install.settings())  # a preview writes nothing
+        status, _, out = self.call("POST", path, self.act, {"world_pause_seconds": "3", "discuss_in": "terminal"})
+        self.assertEqual((status, out["data"]["action"]), (200, "engine-setting"))
+        self.assertEqual(out["data"]["after"], {"world_pause_seconds": "3"})  # discuss_in said what holds: left out
+        self.assertEqual(settings_mod.load().world_pause_seconds, 3)
+        for bad, said in (({"world_pause_seconds": "-1"}, "whole number"), ({"world_pause_seconds": "many"}, "whole number"),
+                          ({"listen": "0.0.0.0:8245"}, "public_url"), ({"machine": "other"}, "can't be set here"),
+                          ({"world_pause_seconds": "3"}, "nothing to change")):
+            status, _, out = self.call("POST", path, self.act, bad)
+            self.assertEqual(status, 400, bad)
+            self.assertIn(said, out["error"]["message"])
+        self.assertEqual(settings_mod.load().world_pause_seconds, 3)  # refused: nothing written
+        self.call("POST", path, self.act, {"world_pause_seconds": ""})  # empty: back to its default
+        self.assertNotIn("world_pause_seconds", install.settings())
+        status, _, out = self.call("GET", "/api/v1/engine/deploy-source", self.read)
+        self.assertEqual((status, out["data"]["from"]), (200, "origin"))
 
     def test_another_machine_manages_the_engines_deploy_source_through_the_api_alone(self):
         # The engine runs on one machine; a person on another uses `factory fleet do …`, which is only the API with their
@@ -341,6 +440,17 @@ class FlowsReadTest(Fixture, unittest.TestCase):
         self.assertEqual(cfg.project, read["project"])
         with self.assertRaises(api.Refused):
             api.run(entry, ctx, {**values, "since": "soon"})
+
+    def test_the_run_read_says_where_its_machine_time_was_lost_as_the_ruler_does(self):
+        write_run([{"id": "w2", "project": "local/web", "process": "upgrade", "started": 3600, "ended": 3000,
+                    "result": "failed", "steps": [{"step": "upgrade", "begun": 3600, "ended": 3000, "result": "failed",
+                                                   "cause": "world"}]}], datetime.now(timezone.utc))
+        ctx = api.Ctx(self.settings, "cli", lambda op: self.fail("a read needs no engine"), readings=Readings())
+        entry, values, _ = api.match("GET", "/runs/w2")
+        lost = api.encode(api.run(entry, ctx, values))["lost"]
+        self.assertEqual((lost["machine"], lost["lost"]["failed"], lost["value"]), (600, 600, 0))
+        self.assertEqual([(p["kind"], p["step"], p["about"]) for p in lost["lost_parts"]],
+                         [("failed", "upgrade", "world")])
 
     def test_the_limits_read_says_which_limit_the_line_is_over(self):
         """Plan item 10: which limit is crossed is one read, the same function dispatch holds by; it needs no engine."""

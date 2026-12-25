@@ -180,6 +180,23 @@ def show_inbox(as_json: bool) -> int:
     return 0
 
 
+def shown_inputs(cfg: config_mod.Config, run: Any, step: str) -> list[tuple[str, str]]:
+    """The inputs the running step is given, in its flow's order, each under the name of the step that made it (its
+    own name when given as text); by hand, with no run, the ones given ($FACTORY_IN_<NAME>), in name order."""
+    import os
+
+    from . import flow
+
+    if run is None:
+        return [(k.removeprefix("FACTORY_IN_").lower(), k.removeprefix("FACTORY_IN_").capitalize())
+                for k in sorted(os.environ) if k.startswith("FACTORY_IN_")]
+    with flow.at_ref(cfg.root, config_mod.governing_ref(cfg.root, cfg.default_branch, run.id)) as project:
+        entries = {e["id"]: e for e in flow.plan(project, run.process)}
+    made = entries.get(step, {}).get("inputs", {})
+    return [(name, entries[item["from"]]["name"] if isinstance(item, dict) and item.get("from") in entries
+             else name.capitalize()) for name, item in made.items()]
+
+
 def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
     """A delivery Script (sfactory/delivery.py) as a flow step: options, else the step's inputs ($FACTORY_IN_<NAME>);
     its result (summary and link) into $FACTORY_RESULT; exit 1 with the reason when it can't."""
@@ -246,13 +263,18 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             outcome, links = "changed" if moved else "unchanged", []
         elif args.action == "bar":
             summary, links = review_bar(cfg, run, given), []
+        elif args.action == "skills-inventory":
+            from . import skillsinventory
+
+            out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else Path.cwd()
+            summary, links = skillsinventory.write(cfg.root, out), []
         elif args.action in ("merge-brief", "design-brief"):
             from . import approvalpage
 
             out = Path(os.environ.get("FACTORY_OUT") or Path.cwd())
             try:
                 if args.action == "merge-brief":
-                    summary = approvalpage.merge(given, out)
+                    summary = approvalpage.merge(given, out, shown_inputs(cfg, run, os.environ.get("FACTORY_STEP", "")))
                 else:
                     key = run.on("task") if run else ""
                     if not key:
@@ -270,6 +292,14 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
             from . import upgrade
 
             summary, links = upgrade.check_deprecations(cfg), []
+        elif args.action == "efficiency-patterns":
+            def shown(session: str) -> str:
+                s = efficiency.session_for_show(cfg, session)
+                return efficiency.show_text(s) if s else f"no session {session} with model requests"
+
+            made = efficiency.patterns(efficiency.scan(cfg), cfg.efficiency.max_tasks, shown)
+            out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else Path.cwd()
+            summary, links, outcome = efficiency.write_patterns(made, out), [], made["outcome"]
         else:
             src = args.file or as_file(given("file"))
             into = args.into or given("into")  # a folder: the file is named after the day and what the run acts on
@@ -572,11 +602,15 @@ def main(argv: list[str] | None = None) -> int:
     st.add_parser("settings-change", help="the run's settings change as one PR (inputs kind, name, values)")
     st.add_parser("changed", help="did a step (input step), or the run's branch, change files: reports `changed` or `unchanged`")
     st.add_parser("bar", help="hold the change to the review's bar (inputs review, fix): findings at it go back to the build")
+    st.add_parser("skills-inventory", help="what loads into an agent's context here, its token cost, what names each "
+                  "skill and skillcheck's findings, for the skills review")
     st.add_parser("merge-brief", help="the merge question's page and sentence from the run's records (inputs checks, "
                   "looks, evals, review)")
     st.add_parser("design-brief", help="the design approval's page and sentence from the design's REVIEW.md and the "
                   "looks plan (input looks)")
     st.add_parser("deprecations", help="run [upgrade] deprecation_check; fails on a deprecation from our code")
+    st.add_parser("efficiency-patterns", help="the scan's findings as ranked patterns with their typical fix and worst "
+                  "session (patterns.json, patterns.md); reports `nothing` when there is none")
     ef = sub.add_parser("efficiency").add_subparsers(dest="action", required=True)
     es = ef.add_parser("scan")
     es.add_argument("--since", help="window: 7d, 24h, 2w or a date (default: [efficiency] since)")
@@ -668,13 +702,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report.as_dict(), indent=2) if args.json else efficiency.markdown(report, args.top))
         return 0
     if args.cmd == "efficiency" and args.action == "show":
-        found = efficiency.find_transcript(Path(cfg.efficiency.projects_dir).expanduser(), args.session)
-        s = efficiency.read_session(str(found)) if found else None
+        s = efficiency.session_for_show(cfg, args.session)
         if s is None:
             print(f"factory: no session {args.session!r} with model requests", file=sys.stderr)
             return 1
-        efficiency.place(s)
-        s.department = efficiency.department_of(s, efficiency.Org([s.repo_root]))
         print(json.dumps(efficiency.timeline(s), indent=2) if args.json else efficiency.show_text(s))
         return 0
     if args.cmd == "run":
