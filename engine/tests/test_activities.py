@@ -386,6 +386,40 @@ result = "claude-stream"
         self.assertEqual((got.ok, got.status), (True, "blocked"))
         self.assertIn("`plan` failed the same way again", got.question)
 
+    async def test_a_call_past_its_own_declared_timeout_asks_once_and_hearing_again_withdraws_it(self):
+        """What the session was last heard doing is kept for the faces. A call that declared its own timeout and passed
+        it with nothing heard is overdue: the person is asked once, stop or keep waiting, and the run does not wait on
+        them; the session heard again withdraws the question. No bound of ours."""
+        import shlex
+
+        slow = json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": "make all", "timeout": 200}}]}})
+        done = json.dumps({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "1", "content": "ok"}]}})
+        script = (f"printf '%s\\n' {shlex.quote(slow)}; " + 'while [ ! -f "$GO" ]; do sleep 0.05; done; '
+                  f"printf '%s\\n' {shlex.quote(done)}; " + 'while [ ! -f "$GO.2" ]; do sleep 0.05; done')
+        step, _, go = await self.kept_session(script, keys='result = "claude-stream"\n' + SESSION_KEYS, result="")
+        run = runlog.start("local/demo", str(self.repo), "qa")
+        runlog.begin(run.id, "plan")
+        step = step.model_copy(update={"run_id": run.id})
+
+        async def until(check: Callable[[], bool]) -> None:
+            while not check():
+                await asyncio.sleep(0.05)
+
+        with mock.patch.object(agent, "HEARTBEAT_EVERY", 0.1):
+            task = asyncio.create_task(self.env.run(agent.run_agent_session, step))
+            await asyncio.wait_for(until(lambda: agentsession.waiting_kind(run.id, "plan") == agentsession.OVERDUE), 60)
+            self.assertIn("a Bash call in flight: make all", agentsession.asked(run.id, "plan"))
+            self.assertTrue((agentsession.heard(run.id, "plan") or {}).get("overdue"))
+            self.assertEqual(len(agentsession.asks(run.id, "plan")), 1)  # once for that call
+            go.write_text("")
+            await asyncio.wait_for(until(lambda: not agentsession.asked(run.id, "plan")), 60)
+            self.assertEqual(agentsession.asks(run.id, "plan"), [])  # withdrawn: no one's wait
+            self.assertEqual((agentsession.heard(run.id, "plan") or {}).get("what"), "waiting on the model")
+            Path(str(go) + ".2").write_text("")
+            await asyncio.wait_for(task, 60)
+
     async def test_a_resume_that_failed_after_changing_a_file_does_not_run_again(self):
         for body, runs in (("echo half > changed.txt; exit 5", 1), ("exit 5", 2)):  # nothing changed: once more, fresh
             with self.subTest(body=body):

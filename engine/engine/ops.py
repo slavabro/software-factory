@@ -24,7 +24,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -53,6 +53,7 @@ from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.activities import upkeep as upkeep_acts
 from engine.factory import agentsession as factory_agentsession
+from engine.factory import outputs as factory_outputs
 from engine.factory import callflow as factory_callflow
 from engine.factory import ci as factory_ci
 from engine.factory import ci_model as factory_ci_model
@@ -78,6 +79,7 @@ from engine.factory import runlog as factory_runlog
 from engine.factory import closed as factory_closed
 from engine.factory import sdlc as factory_sdlc
 from engine.factory import sdlcdiff as factory_sdlcdiff
+from engine.factory import settingskinds as factory_settingskinds
 from engine.factory import targets as factory_targets
 from engine.factory import tasks_store as factory_tasks_store
 from engine.factory import sources as factory_sources
@@ -157,7 +159,8 @@ class BuildStatus:
     current: bool
     pinned: int = 0  # open runs pinned to it, counted now (the server's own drainage status lags by minutes)
     upkeep: int = 0  # how many of those are the engine's own upkeep (workflows.UPKEEP), which a deploy moves off it
-    settled: bool = True  # not replaced so lately that the count may miss a run (VISIBILITY_GRACE)
+    settled: bool = True  # the server calls it drained (its own visibility grace passed), or it was never current
+    since: str = ""  # when it stopped being current (ISO), as the server has it; "" for the current one
 
     @property
     def may_stop(self) -> bool:
@@ -166,7 +169,8 @@ class BuildStatus:
 
     @property
     def settling(self) -> bool:
-        """Nothing counted on it, but replaced too lately to trust that yet: free within VISIBILITY_GRACE."""
+        """Nothing counted on it, but the server does not call it drained yet (its own grace): free at an upgrade
+        after it does."""
         return self.known and not self.current and not self.pinned and not self.settled
 
     @property
@@ -290,6 +294,91 @@ def set_feed(settings: EngineSettings, feed: str, values: dict[str, int], who: W
         data.setdefault("feeds", {}).setdefault(feed, {}).update(values)
     before, after = install.edit_settings(change)
     return log_action(settings, who, "feed-setting", feed, before.get("feeds", {}).get(feed), after["feeds"][feed])
+
+
+def engine_changeable(shown_only: frozenset[str] | set[str] = frozenset()) -> tuple[str, ...]:
+    """The engine.toml keys the engine-settings change sets: every key but those with an action of their own
+    (settings.OWN_ACTIONS) and those no face may change (`shown_only`)."""
+    return tuple(k for k in sorted(settings_mod.KEYS) if k not in settings_mod.OWN_ACTIONS and k not in shown_only)
+
+
+def _engine_typed(key: str, text: str) -> Any:
+    """What a form typed for an engine setting, as its default's type; "" is None: back to its default."""
+    text = text.strip()
+    if not text:
+        return None
+    kind = type(getattr(EngineSettings(), key))
+    if kind is bool:
+        if text not in ("yes", "no", "true", "false"):
+            raise OpError(f"{key}: yes or no")
+        return text in ("yes", "true")
+    if kind is int:
+        if not (text.isascii() and text.isdigit()):
+            raise OpError(f"{key}: a whole number")
+        return int(text)
+    return text
+
+
+def _engine_changes(raw: dict[str, Any], values: dict[str, str], changeable: tuple[str, ...]) -> dict[str, Any]:
+    """The keys the form changes, each typed (None: back to its default); a field that says what holds is left out."""
+    if bad := sorted(set(values) - set(changeable)):
+        raise OpError(f"{bad[0]} can't be set here (these can: {', '.join(changeable)})")
+    try:
+        now = settings_mod.parse(raw)
+    except ValueError as e:
+        raise OpError(str(e)) from None
+    out = {}
+    for key, text in values.items():
+        typed = _engine_typed(key, text)
+        if (typed is None and key not in raw) or (typed is not None and typed == getattr(now, key)):
+            continue
+        out[key] = typed
+    return out
+
+
+def _with(raw: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+    after = dict(raw)
+    for key, typed in changes.items():
+        if typed is None:
+            after.pop(key, None)
+        else:
+            after[key] = typed
+    return after
+
+
+def engine_settings_preview(settings: EngineSettings, values: dict[str, str],
+                            changeable: tuple[str, ...]) -> list[tuple[str, str, str]]:
+    """What the change would do to engine.toml: (key, before, after) with when it takes hold, checked by the reader
+    every process uses and the Desk's own address check. Nothing is written."""
+    raw = install.settings()
+    changes = _engine_changes(raw, values, changeable)
+    if not changes:
+        raise OpError("nothing to change: engine.toml already says that")
+    try:
+        old, new = settings_mod.parse(raw), settings_mod.parse(_with(raw, changes))
+    except ValueError as e:
+        raise OpError(str(e)) from None
+    if problem := new.address_problem():
+        raise OpError(problem)
+    return [(k, str(getattr(old, k)), str(getattr(new, k)) + (" (once the engine restarts)"
+                                                              if k in settings_mod.AT_START else ""))
+            for k in changes]
+
+
+def set_engine_settings(settings: EngineSettings, values: dict[str, str], changeable: tuple[str, ...],
+                        who: Who = "cli") -> Change:
+    """Set engine.toml keys (each one value; empty: back to its default), checked as their preview was, under the
+    settings writer's lock; logged with each before and after. engine.toml is this machine's own file, so the change
+    is made here, as the spend switch, a feed's intervals and the projects are."""
+    rows = engine_settings_preview(settings, values, changeable)
+
+    def change(data: dict[str, Any]) -> None:  # read again under the lock: what the file says now
+        after = _with(data, _engine_changes(data, values, changeable))
+        data.clear()
+        data.update(after)
+    install.edit_settings(change)
+    return log_action(settings, who, "engine-setting", "engine.toml", {k: b for k, b, _ in rows},
+                      {k: a for k, _, a in rows})
 
 
 def set_deploy_source(settings: EngineSettings, changes: dict[str, str], who: Who = "cli") -> Change:
@@ -516,19 +605,9 @@ def pinned_query(build: str) -> str:
             f" AND {still_open}")
 
 
-VISIBILITY_GRACE = 180.0  # seconds after a build stops being current before a count of runs pinned to it is trusted:
-# the server's visibility can lag what was just started on it (the server's own drainage check waits as long)
-
-
-def upkeep_patience() -> float:
-    """Seconds a deploy waits for the engine's upkeep to leave old builds: its longest run (workflows.UPKEEP_LONGEST,
-    from each upkeep workflow's own activity timeouts) and a minute."""
-    from engine.workflows import UPKEEP_LONGEST
-
-    return UPKEEP_LONGEST.total_seconds() + 60
-
-
-async def build_status(client: Client, build: str, grace: float = VISIBILITY_GRACE) -> BuildStatus:
+async def build_status(client: Client, build: str) -> BuildStatus:
+    """The build as the server has it: current or not, when it stopped being, whether the server calls it drained (its
+    own drainage, which waits out its visibility's lag), and the open runs pinned to it counted now."""
     version = WorkerDeploymentVersion(deployment_name=DEPLOYMENT, build_id=build)
     try:
         resp = await client.workflow_service.describe_worker_deployment_version(
@@ -540,34 +619,33 @@ async def build_status(client: Client, build: str, grace: float = VISIBILITY_GRA
         raise
     info = resp.worker_deployment_version_info
     current = info.status == WorkerDeploymentVersionStatus.WORKER_DEPLOYMENT_VERSION_STATUS_CURRENT
-    settled = True
-    changed = [getattr(info, f) for f in ("routing_changed_time", "last_deactivation_time") if info.HasField(f)]
-    if not current and changed:  # its routing last changed then: when it stopped being current
-        latest = max(t.ToDatetime(tzinfo=timezone.utc) for t in changed)
-        settled = (datetime.now(timezone.utc) - latest).total_seconds() >= grace
+    changed = [getattr(info, f).ToDatetime(tzinfo=timezone.utc) for f in ("routing_changed_time", "last_deactivation_time")
+               if info.HasField(f)]
+    since = max(changed).isoformat() if changed and not current else ""
+    drained = info.drainage_info.status == VersionDrainageStatus.VERSION_DRAINAGE_STATUS_DRAINED
+    # the server drains a build once it stops being current: one it never began draining was never current
+    never_current = info.drainage_info.status == VersionDrainageStatus.VERSION_DRAINAGE_STATUS_UNSPECIFIED
     query = pinned_query(build)
     pinned = (await client.count_workflows(query)).count
     upkeep = (await client.count_workflows(f"{query} AND WorkflowType IN ({_upkeep_types()})")).count if pinned else 0
-    return BuildStatus(build, known=True, current=current, pinned=pinned, upkeep=upkeep, settled=settled)
+    return BuildStatus(build, known=True, current=current, pinned=pinned, upkeep=upkeep,
+                       settled=current or drained or never_current, since=since)
 
 
-async def wait_drained(client: Client, builds: list[str], patience: float | None = None, every: float = 2.0,
-                       grace: float = VISIBILITY_GRACE) -> dict[str, BuildStatus]:
-    """Each build's status, all asked at once against one deadline (`patience` seconds; by default
-    upkeep_patience()): a build is waited for while only the engine's upkeep holds it or it was replaced too lately for
-    its count to be trusted, and answered at once when it may stop or a person's or a flow's run holds it (which ends
-    when it ends)."""
-    deadline = time.monotonic() + (upkeep_patience() if patience is None else patience)
-
-    async def one(build: str) -> BuildStatus:
-        while True:
-            status = await build_status(client, build, grace)
-            if not (status.held_by_upkeep or status.settling) or time.monotonic() >= deadline:
-                return status
-            await asyncio.sleep(every)
-
-    got = await asyncio.gather(*(one(b) for b in builds))
-    return dict(zip(builds, got))
+def kept_words(builds: Sequence[BuildView]) -> str:
+    """The builds kept besides the current one, each with its worker up: "kept: N builds draining (oldest since T
+    ago)", and those drained, which the next upgrade retires; "" when none is kept."""
+    old = [b for b in builds if not b.current and b.server is not None and b.server.known]
+    draining = [b for b in old if not b.server.may_stop]  # type: ignore[union-attr]
+    drained = len(old) - len(draining)
+    said = []
+    if draining:
+        times = [datetime.fromisoformat(b.server.since) for b in draining if b.server and b.server.since]
+        oldest = f" (oldest since {ui_fmt.ago((datetime.now(timezone.utc) - min(times)).total_seconds())})" if times else ""
+        said.append(f"kept: {ui_fmt.plural(len(draining), 'build')} draining{oldest}")
+    if drained:
+        said.append(("kept: " if not draining else "") + f"{drained} drained, retired at the next upgrade")
+    return "; ".join(said)
 
 
 async def current_version(client: Client) -> str | None:
@@ -965,6 +1043,8 @@ class FlowView:
     default_runs_in: tuple[str, ...] = ()  # the project's [sdlc] runs_in: where a flow that does not say may run
     trigger_read: str = ""  # the step a flow that decides at its trigger reads first (sdlc.trigger_read), "" none
     trigger_reads: TriggerReads | None = None  # what those reads found over the window; None: it reads none
+    findings: dict[str, list[str]] = field(default_factory=dict)  # what `factory sdlc check` says of the flow as merged
+    # (sdlc.flow_findings): errors, warnings
 
     def title_of(self, flow_id: str) -> str:
         return self.calls.get(flow_id, flow_id)
@@ -991,17 +1071,15 @@ def repo_root(settings: EngineSettings, project_id: str) -> Path:
     return _sdlc_repo(settings, project_id)[0]
 
 
-def flow_usage(settings: EngineSettings, project_id: str, process: str) -> factory_flow.Usage:
-    """What a flow's spend is worked out from over the last FLOW_WINDOW_DAYS: the slow read (every transcript), which
-    the Desk keeps and refreshes behind its pages; staged by the flow as merged, since that is what ran."""
+def flow_usage(settings: EngineSettings, project_id: str) -> factory_flow.Usage:
+    """What a project's flows' spend is worked out from over the last FLOW_WINDOW_DAYS: the slow read (the usage
+    store), which the Desk keeps and refreshes behind its pages, one per project, shared by all its flows; staged by
+    the flows as merged, since that is what ran."""
     root, cfg = _sdlc_repo(settings, project_id)
     ref = f"origin/{cfg.default_branch}"
     try:
         with factory_flow.at_ref(root, ref) as project:
-            if process not in project.processes:
-                raise OpError(f"{project_id} has no process {process} on {ref}")
-            return factory_flow.usage(project, process,
-                                      datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS))
+            return factory_flow.usage(project, datetime.now(timezone.utc) - timedelta(days=FLOW_WINDOW_DAYS))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
 
@@ -1108,6 +1186,7 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
             review_sets = tuple((sid, r["name"], tuple(r["views"]), r["detail"])
                                 for sid, r in project.catalog.review_sets.items())
             review = {k: v for k, v in vars(project.cfg.review).items() if v}
+            findings = factory_sdlc.flow_findings(project.cfg, process) if root else {}  # the library has no checkout
             trigger_read = str((factory_sdlc.trigger_read(project, process) or {}).get("id", ""))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
@@ -1124,7 +1203,8 @@ def flow_view(settings: EngineSettings, project_id: str, process: str, with_draf
                     tuple((n, src.does) for n, src in factory_sources.SOURCES.items()), views, review_sets, review,
                     calls, department, editable=not base, runs_in_own=runs_in_own, default_runs_in=default_runs_in,
                     trigger_read=trigger_read,
-                    trigger_reads=trigger_reads_figure(project_id, process) if trigger_read and not base else None)
+                    trigger_reads=trigger_reads_figure(project_id, process) if trigger_read and not base else None,
+                    findings=findings)
 
 
 def base_flow_view(settings: EngineSettings, view: FlowsView, entry: factory_flowlib.Entry) -> FlowView:
@@ -1922,13 +2002,23 @@ def flow_skills(settings: EngineSettings, project_id: str) -> dict[str, str]:
     return found
 
 
+def flow_scripts(settings: EngineSettings, project_id: str) -> dict[str, str]:
+    """The script blocks a new flow can use on the repo's default branch (ref -> what it does): what code can do is a
+    script step, never an agent's (engineering rules §7)."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+        found: dict[str, str] = factory_flow.script_blocks(project)
+    return found
+
+
 def preview_flow(settings: EngineSettings, project_id: str, process: str, name: str,
                  steps: str) -> dict[str, Any]:
     """The process a step list would make, before anything is written."""
     try:
         parsed = factory_flow.parse_steps(steps)
         built: dict[str, Any] = factory_flow.build_process(process, name, parsed, flow_skills(settings, project_id),
-                                                           list(factory_sdlc.load_catalog().models))
+                                                           list(factory_sdlc.load_catalog().models),
+                                                           flow_scripts(settings, project_id))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     if process in schedules.read_committed(_sdlc_repo(settings, project_id)[0]).processes:
@@ -1985,6 +2075,31 @@ def run_actions(run_id: str) -> list[dict[str, Any]]:
 
 
 @dataclass(frozen=True)
+class Heard:
+    """What an open agent step's session was last heard doing, as its own record says, and how long ago: no bound of
+    ours. `overdue`: the bound that state itself declared (a call's own timeout) has passed with nothing heard since,
+    and the person is asked once whether to stop the run or keep waiting."""
+    step: str
+    what: str
+    at: str
+    seconds: int  # since it was last heard
+    overdue: bool = False
+
+
+def run_heard(run: Any) -> Heard | None:
+    """What the open step's session was last heard doing (agentsession.heard, kept by the agent's watch): the one read
+    the run page, the API's run and `factory engine status` show. None when the run is over or nothing was heard."""
+    if run is None or run.ended or run.open_step is None:
+        return None
+    found = factory_agentsession.heard(run.id, run.open_step.step)
+    at = factory_runlog.parse_ts(str(found.get("at", ""))) if found else None
+    if found is None or at is None:
+        return None
+    return Heard(run.open_step.step, str(found.get("what", "")), at.isoformat(timespec="seconds"),
+                 max(int((datetime.now(timezone.utc) - at).total_seconds()), 0), bool(found.get("overdue")))
+
+
+@dataclass(frozen=True)
 class Slept:
     """The machine slept while a run's steps were working (engine/sleeps.py, the machine's record): in all, and in the
     step it slept through most."""
@@ -2036,9 +2151,34 @@ def _ts(iso: str | None) -> float | None:
 
 def run_outputs(run_id: str) -> list[dict[str, Any]]:
     """What each step attempt left that a person reads: its summary and note (why it failed, in words), with the
-    step's name; the files and hashes stay with `factory brief`."""
-    return [{"seq": o["seq"], "step": o["step"], "attempt": o["attempt"], "summary": o["summary"], "note": o["note"]}
+    step's name, and the files it kept by name and size (each read with `kept_text`); the changed files' hashes stay
+    with `factory brief`."""
+    return [{"seq": o["seq"], "step": o["step"], "attempt": o["attempt"], "summary": o["summary"], "note": o["note"],
+             "kept": [{"name": k["name"], "bytes": k["bytes"]} for k in o["kept"]]}
             for o in factory_runlog.outputs(run_id)]
+
+
+def kept_text(run_id: str, seq: int, name: str, offset: int = 1, limit: int = 0) -> dict[str, Any] | None:
+    """A file a step attempt kept, as text: found by a name its record lists (outputs.kept_file), never a path. A page
+    of it from line `offset` (1 the first), `limit` lines (0 every line to its end); `next_offset` is where the next
+    page starts, 0 at the end, so a file of any size is read whole a page at a time. The Desk's /kept shows the same
+    file; a file that isn't text is opened there. None: no such kept file."""
+    path = factory_outputs.kept_file(run_id, seq, name)
+    if path is None:
+        return None
+    first = max(offset, 1)
+    page: list[str] = []
+    total = 0
+    try:
+        with path.open(encoding="utf-8") as f:
+            for total, line in enumerate(f, 1):
+                if total >= first and (not limit or len(page) < limit):
+                    page.append(line)
+    except UnicodeDecodeError:
+        raise OpError(f"{name} is not text: open it on the Desk") from None
+    after = first + len(page)
+    return {"name": name, "bytes": path.stat().st_size, "lines": total, "offset": first, "text": "".join(page),
+            "next_offset": after if after <= total else 0}
 
 
 # ---- flows run by the engine: by hand, the inbox's answers, events ------------------------------------------------
@@ -2167,7 +2307,8 @@ class Waits:
 def waits(settings: EngineSettings) -> Waits:
     from engine.support import service as support_service  # it reads ops: imported where it is used
 
-    items = [i for i in factory_brief.waiting(resolve=_resolver(settings), handled=True) if not i.get("unread")]
+    items = [i for i in factory_brief.waiting(resolve=_resolver(settings), handled=True)
+             if not i.get("unread") and not i.get("working")]  # an overdue session works on: the run does not wait
     handled = [str(i["run"]) for i in items if i.get("handled")]
     return Waits(frozenset(str(i["run"]) for i in items),
                  support_service.asking_cases(settings, handled) if handled else {})
@@ -2498,6 +2639,13 @@ async def answer_flow(client: Client, settings: EngineSettings, run_id: str, ste
             raise OpError("tick every box of the form before you approve: " + "; ".join(left))
     if run.executor != "engine":
         raise OpError("this run is in a developer's session: answer it there")
+    if factory_agentsession.waiting_kind(run_id, step) == factory_agentsession.OVERDUE:  # its session works on
+        if outcome == factory_flow.STOP:
+            await stop_run(client, settings, run_id, who)
+        else:  # keep waiting: the question goes; the next bound its session declares may ask again
+            factory_agentsession.answer(run_id, step, outcome, str(who))
+            log_action(settings, who, "flow-answer", f"{run.project}/{run.process}/{run_id}.{step}", None, outcome)
+        return str(run.workflow or "")
     if discussed:
         discuss.answered(run_id)  # before the flow starts: its revise step takes the work as done
     elif discuss.is_open(run_id):
@@ -2647,6 +2795,51 @@ def ci_tick(settings: EngineSettings, project_id: str, who: Who = "cli") -> list
         return list(factory_ci.tick(ci_root(settings, project_id), who=who))
     except factory_ci_providers.ProviderError as e:
         raise OpError(str(e)) from None
+
+
+def project_settings(settings: EngineSettings, project_id: str) -> dict[str, Any]:
+    """Every setting of the project's `.factory.toml` as its default branch has it (config.settings_shown), each
+    marked whether the project's settings form sets it (settingskinds.writable): what `settings` reads."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    ref = f"origin/{cfg.default_branch}"
+    text = config.text_at(root, ref)
+    try:
+        committed = config.parse(root, text, Path(f"{ref}:{config.CONFIG_NAME}"))
+    except config.ConfigError as e:
+        raise OpError(str(e)) from None
+    rows = [r | {"writable": factory_settingskinds.writable(r["name"])}
+            for r in config.settings_shown(committed, text)]
+    return {"project": project_id, "ref": ref, "settings": rows}
+
+
+def project_settings_preview(settings: EngineSettings, project_id: str,
+                             fields: dict[str, str]) -> list[tuple[str, str, str]]:
+    """What the settings form would change, against the default branch: (setting, before, after), checked by the
+    reader every run uses. Nothing is written."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    ref = f"origin/{cfg.default_branch}"
+    text = config.text_at(root, ref) or ""
+    try:
+        committed = config.parse(root, text, Path(f"{ref}:{config.CONFIG_NAME}"))
+        rows: list[tuple[str, str, str]] = factory_settingskinds.apply(committed, text, fields)[1]
+    except factory_settingskinds.REFUSALS as e:
+        raise OpError(str(e)) from None
+    if not rows:
+        raise OpError("nothing to change: .factory.toml already says that")
+    return rows
+
+
+async def project_settings_save(client: Client, settings: EngineSettings, project_id: str, fields: dict[str, str],
+                                who: Who = "cli", person: bool = True) -> dict[str, str]:
+    """The settings form's change as one PR, checked here as its preview was, then opened by the settings.change flow
+    (engine/settings_change.py); logged with each setting before and after."""
+    from engine import settings_change
+
+    rows = await asyncio.to_thread(project_settings_preview, settings, project_id, fields)
+    made = await settings_change.change(client, settings, project_id, "settings", "", fields, who, person)
+    log_action(settings, who, "settings-set", project_id, [list(r) for r in rows],
+               {"pr": made["url"], "workflow": made["workflow"]})
+    return made
 
 
 def ci_settings_preview(settings: EngineSettings, project_id: str, fields: dict[str, str]) -> list[tuple[str, str, str]]:
