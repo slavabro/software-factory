@@ -2127,6 +2127,8 @@ def check(cfg: Config) -> Report:
     report.warnings += [f"{cfg.root / CONFIG_NAME}: {key} is no longer read ({config_mod.RETIRED_KEYS[key]}): delete it"
                         for key in sorted(cfg.explicit & config_mod.RETIRED_KEYS.keys())]
     report.warnings += retired_settings(project)
+    report.errors += [f"{project.paths[pid]}: {p}" for pid, proc in project.processes.items() if isinstance(proc, dict)
+                      for p in head_problems(project, process_steps(project, pid, proc))]
     report.warnings += [f"{project.paths[pid]}: {note}" for pid, proc in project.processes.items() if isinstance(proc, dict)
                         for note in back_notes(process_steps(project, pid, proc)["steps"], project)]
     own = {k: v for k, v in vars(cfg.review).items() if v}
@@ -2207,6 +2209,69 @@ def check(cfg: Config) -> Report:
         report.warnings.append(f"processes start each other in a loop: {' → '.join(cycle)}; the engine stops a "
                                f"chain at depth {project.catalog.chain_depth}")
     return report
+
+
+REVIEW_BLOCK, CI_BLOCK = "factory:review-code", "factory:ci-checks"  # the judgments a head is asked about after
+
+
+def unchecked_heads(entries: list[dict[str, Any]]) -> list[str]:
+    """The routes `writer → asker` along which a step that asks a person about the head (`binds: head`) is reached from
+    a step that may change the work without the flow's review and then its CI after it (each when the flow has one). A writer is every agent step but the review
+    itself: the factory commits whatever an agent step leaves, whatever its block is for. Every route is followed: the
+    normal pass, each `exits` target and each `on_fail.back_to`; a route back through the review and CI is fine.
+    `entries` are the flow's steps in order, each with its block's `kind`."""
+    by = {e["id"]: e for e in entries}
+    order = [e["id"] for e in entries]
+    reviewed = any(e.get("block") == REVIEW_BLOCK for e in entries)
+    checked = any(e.get("block") == CI_BLOCK for e in entries)
+    if not (reviewed or checked):
+        return []  # no judgment to hold a head to: a flow that has neither asks about the work as it is
+    done = 2 if checked else 1  # the phase a head must reach: past the review (when the flow has one), then CI
+
+    def following(sid: str) -> str | None:
+        return next((i for i in order[order.index(sid) + 1:] if not by[i].get("side")), None)
+
+    def routes(e: dict[str, Any]) -> list[str]:
+        out = [t for t in (e.get("exits") or {}).values() if t in by]
+        if isinstance(e.get("on_fail"), dict) and e["on_fail"].get("back_to") in by:
+            out.append(e["on_fail"]["back_to"])
+        if e.get("kind") != "human" or "approved" not in (e.get("exits") or {}):
+            if (e.get("exits") or {}).get("ok") not in by and (nxt := following(e["id"])):
+                out.append(nxt)
+        return out
+
+    writers = [e["id"] for e in entries if e.get("kind") == "agent" and e.get("block") != REVIEW_BLOCK]
+    found: list[str] = []
+    for writer in writers:
+        seen: set[tuple[str, int]] = set()
+        todo = [(t, 0 if reviewed else 1) for t in routes(by[writer])]
+        while todo:
+            sid, phase = todo.pop()
+            e = by[sid]
+            if sid in writers:  # a later writer: its own walk says what it reaches
+                continue
+            if e.get("block") == REVIEW_BLOCK:
+                phase = max(phase, 1)
+            elif e.get("block") == CI_BLOCK:
+                phase = 2 if phase == 1 else phase
+            if (sid, phase) in seen:
+                continue
+            seen.add((sid, phase))
+            if e.get("binds") == "head":
+                if phase < done and f"{writer} → {sid}" not in found:
+                    found.append(f"{writer} → {sid}")
+                continue
+            todo += [(t, phase) for t in routes(e)]
+    return found
+
+
+def head_problems(project: "Project", process: dict[str, Any]) -> list[str]:
+    """`unchecked_heads` on a flow as it runs (its calls expanded), in `check`'s words."""
+    entries = [{**s, "kind": block.kind} for s in _all_steps(process)
+               if isinstance(s.get("block"), str) and (block := project.blocks.get(s["block"])) is not None]
+    return [f"step `{route.split(' → ')[1]}` asks about a head that step `{route.split(' → ')[0]}` may have changed with "
+            "no review and CI after it: an agent step's work is committed, so put it before the review or make it a "
+            "script step" for route in unchecked_heads(entries)]
 
 
 # ----------------------------------------------------------------------------------------------------------- output
