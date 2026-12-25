@@ -36,7 +36,7 @@ class Problems(unittest.TestCase):
     def test_a_ui_with_no_serve_is_one_problem_naming_the_setting_and_the_doc(self):
         [problem] = ready.problems(project(self, package=REACT))
         self.assertIn("[look] serve", problem)
-        self.assertIn("docs/factory-toml.md#look", problem)
+        self.assertIn("`factory doc show factory-toml`, its [look] section", problem)  # the doc, by name
         self.assertIn("dep:npm:react", problem)
 
     def test_a_ui_with_serve_has_none(self):

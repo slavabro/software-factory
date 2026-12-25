@@ -456,9 +456,10 @@ its own:
 
 - **Over a limit, no new task starts.** Dispatch holds every approved task, and the Backlog says why: "the line is
   over a limit, and only a fix to it starts", with the number and its limit.
-- **Fixes to the line itself still pass.** A fix to the line is a task whose kind belongs to the *release* department
-  (`[[kinds]]` in the tasks settings): it lands work, so it is the pull requests, the gate, CI and the deploys. Give
-  such a task that kind and dispatch starts it while the line is stopped.
+- **Fixes to the line itself still pass.** A fix to the line is a task whose kind belongs to a department the org marks
+  `fixes_line = true` (`[[kinds]]` in the tasks settings; by default the *release* department, which lands work: the
+  pull requests, the gate, CI and the deploys; the user file's `[[org.departments]]` may mark another). Give such a
+  task that kind and dispatch starts it while the line is stopped.
 - **It ends when the number is back under its limit**, read again at every dispatch look, or **when you say so**: a
   task you start by hand is never held (the stop holds dispatch, never you), and a limit you change through the
   `settings.change` action, kind `limits`, is in force once its pull request merges, with a date, a diff and a way
@@ -721,6 +722,7 @@ name = "UX and design"
 skills = ["mockup"]
 agents = ["ux-reviewer"]          # subagent types
 capabilities = []
+fixes_line = false                # its tasks fix the line: dispatch starts them over a limit ([limits])
 
 [org.skills]                      # any skill, for every project
 review-pr = "quality"

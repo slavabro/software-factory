@@ -184,7 +184,7 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
         r = read(proj, provider, now)
     except ProviderError as e:
         return Snapshot(proj.name, s.provider, s.order, "file", "", False, s.declared, (), dict(s.targets),
-                        gate=s.gate, moves=moves(proj.name), error=str(e))
+                        gate=s.gate, moves=moves(proj.name), error=str(e), default_branch=proj.default_branch)
     found = will_rescue(policy.stuck(r.pipelines, s.targets, r.health, r.live.get("target", ""), now,
                                      s.stall_minutes * 60), r.pipelines)
     plumbing = provider.plumbing()
@@ -192,7 +192,7 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
                     tuple(problems), dict(s.targets), r.health, tuple(r.runners), tuple(r.pipelines), tuple(found),
                     s.gate, moves(proj.name), error=r.note,
                     views={p.id: view_mod.build(p, s, plumbing) for p in r.pipelines if p.jobs is not None},
-                    fields=write_mod.to_fields(s), superseded=tuple(superseded))
+                    fields=write_mod.to_fields(s), superseded=tuple(superseded), default_branch=proj.default_branch)
 
 
 def will_rescue(found: list, pipelines: list[Pipeline]) -> list:
@@ -322,6 +322,7 @@ def summary(snap: Snapshot, now: float) -> dict:
         "project": snap.project, "provider": snap.provider, "order": list(snap.order), "order_source": snap.order_source,
         "current": snap.current, "routable": snap.routable, "steered": snap.steered, "problems": list(snap.problems),
         "superseded": list(snap.superseded), "gate": snap.gate, "error": snap.error,
+        "default_branch": snap.default_branch,
         "health": {k: {"ok": h.ok, "why": h.why, "online": h.online, "busy": h.busy} for k, h in snap.health.items()},
         "runners": [{"name": r.name, "online": r.online, "busy": r.busy, "labels": list(r.labels)} for r in snap.runners],
         "pipelines": [{"id": p.id, "workflow": p.workflow, "state": p.state.value, "branch": p.branch,

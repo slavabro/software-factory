@@ -103,7 +103,7 @@ def unservable(cfg: config_mod.Config, looks: list[Look], log: Path, fetch: Call
     return found
 
 
-RULE = "a look names a page the look server serves (`[look] serve`, docs/factory-toml.md#look)"
+RULE = "a look names a page the look server serves (`[look] serve`; `factory doc show factory-toml`, its [look] section)"
 
 
 def browser(cfg: config_mod.Config) -> str:
@@ -191,7 +191,7 @@ def write_not_taken(cited: list[tuple[Look, list[str]]], out: Path, commit: str)
              "unverified": [{"id": look.id, "page": look.page, "criteria": items} for look, items in cited]}
     (out / "looks.json").write_text(json.dumps(facts, indent=2) + "\n")
     lines = ["# Looks", "", f"{said}.", "",
-             "No page was looked at, so nothing below is verified (docs/factory-toml.md#look).", ""]
+             "No page was looked at, so nothing below is verified (`factory doc show factory-toml`, its [look] section).", ""]
     for look, items in cited:
         what = f"- look:{look.id} ({look.page}): not taken"
         lines += [f"{what}; unverified: {item}" for item in items] or [f"{what}; no criterion cites it"]

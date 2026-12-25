@@ -298,7 +298,7 @@ def _scope(rec: dict[str, Any], run: runlog.Run, root: Path, project: sdlc.Proje
 
 FACTS: dict[str, Callable[..., dict[str, Any] | None]] = {
     "blast_radius": _blast_radius, "code_diff": _code_diff, "stored_data": _stored_data, "tests_ci": _tests_ci,
-    "mockup": _mockup, "documents": _documents, "cost": _cost, "scope": _scope,
+    "mockup": _mockup, "documents": _documents, "cost": _cost, designscope.VIEW: _scope,
 }
 
 

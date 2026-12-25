@@ -71,8 +71,9 @@ def act_url(project_id: str, action: str, task: str = "", flow: str = "", given:
     return "/confirm?" + urlencode(fields)
 
 
-def repo_file_url(project_id: str, path: str, branch: str = "main") -> str:
-    return str(identity.web(project_id, file=path, ref=branch))
+def repo_file_url(project_id: str, path: str) -> str:
+    """A file of the project on its forge, on its default branch."""
+    return str(identity.web(project_id, file=path))
 
 
 # ---- values, generically by their type ---------------------------------------------------------------------------

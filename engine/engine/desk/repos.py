@@ -19,13 +19,12 @@ from typing import Any, TypeVar
 
 from engine.factory import atonce, config
 from engine.factory import gh as factory_gh
+from engine.factory import org as factory_org
 
 from engine.readings import Reading, Readings
 
 GIT_TIMEOUT = 10
 FACTORY_BRANCH = "factory/"  # the branches factory runs push (sfactory/guard.py holds runs to them)
-PIN_ERE = r"solo(\.git)?(@|/archive/)[0-9a-f]{7,40}"  # for git grep -E
-PIN = re.compile(r"solo(?:\.git)?(?:@|/archive/)([0-9a-f]{7,40})")
 PIN_FILES = (".github", "*.txt", "*.toml", "*.lock", "*.cfg", "*.yml", "*.yaml")  # where a repo pins the factory
 FAILING = {"failure", "timed_out", "startup_failure"}
 
@@ -111,15 +110,21 @@ def read_prs(root: Path) -> tuple[PR, ...]:
 def factory_pins(root: Path) -> tuple[str, ...] | None:
     """The factory commits the repo's default branch pins (its action and runtime pins should agree), read with local
     git from the already-fetched origin/<default>; () when it pins none, None when git can't tell."""
+    name = factory_org.factory_repository().rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
+    if not name:
+        return None  # the factory's manifest names no repository: nothing to look for
+    named = name.replace(".", r"\.")  # a repository name is letters, digits, dots, dashes and underscores
+    sha = r"[0-9a-f]{7,40}"
     try:
         ref = f"origin/{default_branch(root)}"
-        out = subprocess.run(["git", "grep", "-I", "-h", "-o", "-E", PIN_ERE, ref, "--", *PIN_FILES], cwd=root,
+        out = subprocess.run(["git", "grep", "-I", "-h", "-o", "-E", rf"{named}(\.git)?(@|/archive/){sha}", ref, "--",
+                              *PIN_FILES], cwd=root,
                              capture_output=True, text=True, timeout=GIT_TIMEOUT)
     except Exception:  # noqa: BLE001 — a missing checkout or a broken config: the page says unknown
         return None
     if out.returncode not in (0, 1):  # 1: no match
         return None
-    return tuple(sorted({m.group(1) for m in PIN.finditer(out.stdout)}))
+    return tuple(sorted({m.group(1) for m in re.finditer(rf"{named}(?:\.git)?(?:@|/archive/)({sha})", out.stdout)}))
 
 
 class GitHub:

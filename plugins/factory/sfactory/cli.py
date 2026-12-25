@@ -409,6 +409,21 @@ def settings_change(cfg: config_mod.Config, run: Any, env: Mapping[str, str]) ->
     return f"Opened {made['title']}", [{"label": f"PR #{number}" if number.isdigit() else "PR", "url": made["url"]}]
 
 
+def doc_show(name: str) -> int:
+    """Print the factory's own document `name` (its docs folder, without .md); 1 with the names there are."""
+    from . import org
+
+    folder = (org.FACTORY_ROOT / "docs").resolve()
+    path = (folder / f"{name}.md").resolve()
+    if not path.is_relative_to(folder) or not path.is_file():
+        names = sorted(str(p.relative_to(folder).with_suffix("")) for p in folder.glob("*.md"))
+        print(f"factory doc show: no document `{name}` (there are {', '.join(names)}; and tasks/<id> under tasks)",
+              file=sys.stderr)
+        return 1
+    print(path.read_text(), end="")
+    return 0
+
+
 def doc_check(cfg: config_mod.Config, document: Path | None, template: str) -> int:
     """Check a Document (D-31): every section of its template answered. Inside a step its inputs give both, and the
     result's summary says what is missing."""
@@ -581,7 +596,10 @@ def main(argv: list[str] | None = None) -> int:
     dr.add_argument("--ref", default="", help="check this branch or commit (e.g. origin/my-branch) instead of the default branch")
     dr.add_argument("what", nargs="?", choices=["report"], help="`report RUN`: the verdict step of a health check run")
     dr.add_argument("run_id", nargs="?")
-    dc = sub.add_parser("doc").add_subparsers(dest="action", required=True).add_parser("check")
+    docs = sub.add_parser("doc").add_subparsers(dest="action", required=True)
+    docs.add_parser("show", help="print one of the factory's own documents by name (e.g. factory-sdlc, "
+                    "tasks/F-32-efficiency-scout)").add_argument("name")
+    dc = docs.add_parser("check")
     dc.add_argument("document", nargs="?", type=Path)
     dc.add_argument("--template", default="", help="a template's name, or its file")
     bf = sub.add_parser("brief")
@@ -692,6 +710,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"spec check passed: {counts}")
         return 0
     if args.cmd == "doc":
+        if args.action == "show":
+            return doc_show(args.name)
         return doc_check(cfg, args.document, args.template)
     if args.cmd == "doctor":
         from . import doctor
