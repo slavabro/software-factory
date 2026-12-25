@@ -417,7 +417,10 @@ order: each `{"run": "a command"}` or `{"script": "path/in/repo", "args": […]}
 takes every process it started). In the engine a failing `after` check goes back to the agent: its name, exit code and
 output become the next prompt of the same session, resumed by its ID (`[agent] resume_args`; a client that cannot resume starts fresh with the step's whole prompt and the check's output), once for each cause: a check that fails
 the same way again asks you (below), never past the run's `limits.budget_usd` or the step's time budget; the last
-check's result is the step's. A step that still fails keeps the check's name, exit code and output (its last 25 lines) as its note, in the
+check's result is the step's. The session's own record is a check too: a failing call it makes again, failing the
+same way (the same tool, input and error), with no call between that could have changed the work (only the client's
+read-only tools, `agentresult.READ_ONLY_TOOLS`), stops the session, which goes on in its own session told so; the same
+again in the step asks you. A client whose record format declares no read-only tools is not read this way. A step that still fails keeps the check's name, exit code and output (its last 25 lines) as its note, in the
 run's engine log and in the workflow's result. They see `$FACTORY_RUN`, `$FACTORY_PROCESS`, `$FACTORY_STEP`, `$FACTORY_PHASE`,
 `$FACTORY_TARGET`, `$FACTORY_SUBJECT` (the run's task id, environment name, or empty) and `$FACTORY_ATTEMPT`. A
 script must exist in the repo and be executable. An agent step's `instructions` may name the same facts (`$FACTORY_SUBJECT`, `${FACTORY_DATA_<NAME>}`, and the rest but `$FACTORY_PHASE`): the agent reads them filled in, the same in a session and the engine (`flow.instructions`); any other `$` is left as written. `factory sdlc check` also fails a script or command that reads a variable the factory used to give and no longer does (`sdlc.RETIRED_ENV`, e.g. `$FACTORY_TASK`, now `$FACTORY_SUBJECT`), so a rename shows in a project's CI, not on its first run.

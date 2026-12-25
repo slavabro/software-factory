@@ -385,6 +385,20 @@ class RunTests(Base):
             nxt = flow.advance(p, runlog.get(run.id))
             self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["outcomes"]), ("design", "ask", ["continue", "stop"]))
 
+    def test_a_session_that_repeats_a_failing_call_is_a_cause_once_then_asks(self):
+        """The session's record says it made a failing call again with nothing changed (agentresult.Repeats): a cause
+        under the one rule, as a failing check is. The first time the session goes on, told; the same again asks."""
+        run = runlog.start(SHOP, str(self.repo), "feature")
+        fact = "`Bash pytest -x` failed the same way twice with nothing changed between: 1 failed"
+        with self.merged() as p:
+            flow.begin(p, run.id, "design")
+            self.assertEqual(flow.stuck(run.id, "design", fact), "")
+            asks = flow.stuck(run.id, "design", fact)
+            self.assertIn("`design` failed the same way again", asks)
+            self.assertIn("pytest -x", asks)
+            nxt = flow.advance(p, runlog.get(run.id))
+            self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["outcomes"]), ("design", "ask", ["continue", "stop"]))
+
     def test_a_failed_checks_reason_keeps_its_output_bounded(self):
         tail = [f"line {n}" for n in range(1, 41)]
         why = flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": tail}])
