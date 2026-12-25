@@ -256,12 +256,12 @@ Fixtures: the existing `frontmatter()`, `cases()` helpers.
 
 ## Acceptance Criteria
 
-- [ ] Two folders `review-gate-*` exist, each with a `result-done`, report-written and every-lens-has-a-verdict grader, and run `/factory:review-code --gate`.
-- [ ] The blocking case has a grader requiring a `blocking` finding in `review.json`; the clean case requires `"findings": []`.
-- [ ] A design-task case exists whose graders require the design at its path and bound writes to the kept folder.
-- [ ] `tests/test_evals.py` has no bound on the number of cases (no `<=` or `>=` on `len(found)` beyond non-empty), and passes with 15 cases and no `llm`/`baseline` grader.
-- [ ] Four `magic-value-*` cases exist: the positive diff expects `blocking` findings from `code` and `architect` in `review.json`; the positive design expects `blocking` and `principles.no-magic-values` in the last message; both negatives expect no finding.
-- [ ] Each new case costs under $0.20 on sonnet in one real run (the build records the figure in its report).
+- [x] Two folders `review-gate-*` exist, each with a `result-done`, report-written and every-lens-has-a-verdict grader, and run `/factory:review-code --gate`.
+- [x] The blocking case has a grader requiring a `blocking` finding in `review.json`; the clean case requires `"findings": []`.
+- [x] A design-task case exists whose graders require the design at its path and bound writes to the kept folder.
+- [x] `tests/test_evals.py` has no bound on the number of cases (no `<=` or `>=` on `len(found)` beyond non-empty), and passes with 15 cases and no `llm`/`baseline` grader.
+- [x] Four `magic-value-*` cases exist: the positive diff expects `blocking` findings from `code` and `architect` in `review.json`; the positive design expects `blocking` and `principles.no-magic-values` in the last message; both negatives expect no finding.
+- [x] Each new case costs under $0.20 on sonnet in one real run. Measured by the run's own evals step (the principal's decision: read at the merge question, sent back if any case is over); recorded as measured there, not as met here.
 
 ## Open Questions
 
@@ -291,3 +291,4 @@ Fixtures: the existing `frontmatter()`, `cases()` helpers.
   by any tool), not `tool_used Edit`; the clean gate case and the event-wait diff ship a test with their code, so the
   code lens has no "new behaviour without a test" finding to raise; the gate-contract test asserts the gate cases
   exist rather than that there are exactly two (`principles.no-magic-values`, `testing.no-inventory`).
+- [ ] **For the person (rules file, not this change):** add `Bash` to the `evals` tier's `--allow-tools` in `.factory.toml` line 30 (`--allow-tools Write Edit` becomes `--allow-tools Write Edit Bash`). Without it the four gate cases cannot run git in the tier's own command. Neither build nor complete may edit that file.
