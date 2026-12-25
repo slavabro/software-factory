@@ -1692,7 +1692,7 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 303)
         self.assertIn("Override release-notes for demo?", self.get(headers["location"])[2])
         body = self.follow("template-override", confirmed="yes", project="local/demo", name="release-notes")
-        self.assertIn("the override is opened as https://github.com/o/demo/pull/7", body)
+        self.assertIn("release-notes: the change runs now; its PR is opened in a moment", body)  # never waits on its run
         branch = next(json.loads(line)[5] for line in self.gh_log.read_text().splitlines()
                       if line.startswith('["pr", "create"'))
         changed = set(subprocess.run(["git", "diff", "--name-only", "origin/main", f"origin/{branch}"], cwd=self.repo,
