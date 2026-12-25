@@ -1547,15 +1547,11 @@ def output_html(run_id: str, step: dict[str, Any]) -> str:
         parts.append(f"<p>Changed {e(str(outputs.tally_words(o['files'])))}{commit}.</p>{lists}")
     if o["kept"]:
         parts.append("<p>" + "".join(
-            ui_detail.artifact(f'{k["name"]} · {size_words(k["bytes"])}', kept_url(run_id, int(step["seq"]), k["name"]))
+            ui_detail.artifact(f'{k["name"]} · {ui_fmt.size(k["bytes"])}', kept_url(run_id, int(step["seq"]), k["name"]))
             for k in o["kept"]) + "</p>")
     if o["note"]:
         parts.append(f'<p class="note">{e(o["note"])}</p>')
     return f'<div>{"".join(parts)}</div>' if parts else '<p class="note">It changed and kept nothing.</p>'
-
-
-def size_words(n: int) -> str:
-    return f"{n} B" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1024 * 1024 else f"{n / 1024 / 1024:.1f} MB"
 
 
 GROUP_WORDS = {"change": "The change", "code": "The code", "judgement": "Judgement and money"}
@@ -1853,6 +1849,22 @@ def trigger_words(view: ops.FlowView) -> str:
     return f'Starts {", ".join(words) or "by hand"} · runs in {where}'
 
 
+def trigger_read_html(view: ops.FlowView) -> str:
+    """A flow that decides at its trigger (sdlc.trigger_read): what that means, and what its reads found in the window.
+    Not a setting: it follows from the flow's first step, changed by changing that step."""
+    if not view.trigger_read:
+        return ""
+    said = (f"<p><strong>Decides at its trigger.</strong> Its step <code>{e(view.trigger_read)}</code> reads first when "
+            "a schedule or an event starts it; when it finds nothing to do, no run starts. A person's start always "
+            "runs.")
+    got = view.trigger_reads
+    if got is not None:
+        said += (f" In {ops.FLOW_WINDOW_DAYS} days it looked {e(plural(got.looked, 'time'))}: "
+                 f"{e(plural(got.started, 'started a run', 'started runs'))}, {got.idle} found nothing to do")
+        said += (f" (last {since_words(got.last_at)}: {e(got.last_said)})." if got.last_at else ".")
+    return said + "</p>"
+
+
 def run_url(view: ops.FlowView, run_id: str) -> str:
     return run_url_of(view.project_id, view.process, run_id)
 
@@ -1925,6 +1937,15 @@ def run_picture(plan: ops.EntryPlan, steps: list[dict[str, Any]]) -> str:
     return str(ui.flowchart(flowgraph.nodes(plan.entries, plan.stages, plan.title_of), node_face, OUTCOME_WORDS))
 
 
+def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
+    """One row of what a step did around its work: a command and its exit, or the event its wait was for, when it
+    happened and how long after the engine heard it (runlog.WOKE)."""
+    if a["phase"] == runlog.WOKE:
+        return (f'<li>woke: <code>{e(a["name"])}</code> came {when(datetime.fromisoformat(a["ts"]), settings)} · '
+                f'heard {took(a["seconds"])} later</li>')
+    return f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'
+
+
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
              plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None) -> str:
     by_id = {x["id"]: x for x in view.plan}
@@ -1934,8 +1955,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     rows: list[Any] = []
     for s in run["steps"]:
         entry = by_id.get(s["step"], {"id": s["step"], "name": s["step"], "kind": "agent"})
-        did = "".join(f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'
-                      for a in acts.get(int(s["seq"]), []))
+        did = "".join(hook_line(a, settings) for a in acts.get(int(s["seq"]), []))
         attempt = "" if s["attempt"] == 1 else f' <span class="note">(attempt {s["attempt"]})</span>'
         did_html = f'<ul class="plain">{did}</ul>' if did else ""
         rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}', f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}', face(entry),
@@ -2227,7 +2247,8 @@ def flow_page(settings: EngineSettings, view: ops.FlowView, prs: Reading[tuple[P
                                  {x["id"]: x["name"] for x in view.plan}, goals[0], goals[1],
                                  lambda key: figures.behind_url(view.process, key, project=view.project_id),
                                  ops.FLOW_WINDOW_DAYS)
-    body = (notice + lede(f"{finding} {info(explain)}") + (as_of(spend_read) if spend_read else "") + times
+    body = (notice + lede(f"{finding} {info(explain)}") + (as_of(spend_read) if spend_read else "")
+            + trigger_read_html(view) + times
             + flow_body(settings, view, prs, form, scheduled or [], just_added, refused))
     if form:
         body = draft_bar(view, form) + body
@@ -2728,7 +2749,7 @@ def machine_load(report: dict[str, Any]) -> str:
                       if x)
     if not isinstance(load, (int, float)):
         return f'—<div class="note">{e(size or "size not reported")}</div>'
-    said = f"{load:.1f}" if load < 10 else f"{load:.0f}"
+    said = ui_fmt.figures(load)
     over = f' {mark("degraded", "Overloaded")}' if overloaded(report) else ""
     return f'{e(said)}{over}<div class="note">{e(size or "size not reported")}</div>'
 
@@ -2752,14 +2773,15 @@ def fleet_page(settings: EngineSettings, machines: list[Any], form: str, now: fl
     rows, silent = [], []
     for m in machines:
         r = machine_report(m, now)
-        if r.read_at is None or r.stale(now):
+        unheard = r.read_at is None or r.stale(now)  # never reported, or silent: the state says so, not when
+        if unheard:
             silent.append(m)
         here = ' <span class="note">· the Desk runs here</span>' if m.id == settings.machine else ""
         roles = "".join(f'<div>{e(role.replace("-", " "))} <span class="note">{e(registry.ROLES[role])}</span></div>'
                         for role in m.roles) or '<span class="note">no role yet</span>'
         roles += change_machine(m, form) if form else ""
-        key, word, rank = machine_state(m, now)
-        reported = mark(key, word) if rank >= 2 else mark("done", ui_fmt.ago(r.age(now)))
+        key, word, _ = machine_state(m, now)
+        reported = mark(key, word) if unheard else mark("done", ui_fmt.ago(r.age(now)))
         remove = (confirm_button("fleet-remove", {"machine": m.id}, "Remove…", quiet=True)
                   if form and not m.control_plane else "")
         report = r.value or {}
@@ -3379,12 +3401,10 @@ def product_production_page(settings: EngineSettings, p: Any, machines: dict[str
         replaced = replacements(rollouts)
         for j, r in enumerate(rollouts):
             history.append([when(datetime.fromisoformat(r.started), settings), release_named(p.project, r.version, labels),
-                            e(v.instance.key) if len(p.instances) > 1 else "",
+                            *([e(v.instance.key)] if len(p.instances) > 1 else []),
                             rollout_progress(r, p.project, labels, replaced.get(j, "")), took(r.took())])
     cols = [Col("Started"), Col("Release", phone=False)] + ([Col("Instance")] if len(p.instances) > 1 else []) + \
         [Col("Outcome"), Col("Took", num=True)]
-    if len(p.instances) == 1:
-        history = [[c for i, c in enumerate(row) if i != 2] for row in history]
     body += part("Rollouts", live_region("rollouts", readings.every(*reads),
                                          table(cols, history, empty_text="The record has no rollout yet.")))
     for i, env in enumerate(p.deploy.environments):

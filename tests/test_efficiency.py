@@ -235,7 +235,7 @@ class SessionDetectorTests(Base):
             t.call("Skill", {"skill": "review-code"})
             self.save(t, f"s{i}")
         (base,) = self.found(self.scan('thresholds = { min_usd = 0 }\n'), "base-context")
-        self.assertIn("60k tokens", base.what)
+        self.assertIn("60K tokens", base.what)
         self.assertEqual(base.items, ["review-code ×3"])
 
     def test_the_same_files_edited_in_two_worktrees(self):

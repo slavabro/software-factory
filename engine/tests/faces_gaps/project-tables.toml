@@ -1,0 +1,29 @@
+# Settings short of a face today, in one group (engine/tests/test_every_face.py). It only shrinks: the group's PR
+# adds the face below and deletes their lines; a line whose face landed fails, and so does a setting short of a face
+# and not listed. "<file>:<section>.<key> | what it lacks": read, change, change on the Desk.
+
+name = "`.factory.toml` settings that are tables or arrays of tables"
+closes = "The same read and Settings page: each table shown and changed as its TOML, checked by the reader every run uses before the `settings.change` flow opens the PR"
+entries = [
+  ".factory.toml:budgets | read and change",
+  ".factory.toml:ci.suites | read and change",
+  ".factory.toml:cost.prices | read and change",
+  ".factory.toml:deploy.environments | read and change",
+  ".factory.toml:deploy.services | read and change",
+  ".factory.toml:efficiency.thresholds | read and change",
+  ".factory.toml:lens | read and change",
+  ".factory.toml:machine.dev | read and change",
+  ".factory.toml:machine.production | read and change",
+  ".factory.toml:machine.secret_store | read and change",
+  ".factory.toml:machine.tools | read and change",
+  ".factory.toml:org.agents | read and change",
+  ".factory.toml:org.capabilities | read and change",
+  ".factory.toml:org.skills | read and change",
+  ".factory.toml:os.exempt | read and change",
+  ".factory.toml:sdlc.replace | read and change",
+  ".factory.toml:support.flows | read and change",
+  ".factory.toml:support.operation | read and change",
+  ".factory.toml:support.signal | read and change",
+  ".factory.toml:verify.tier | read and change",
+  ".factory.toml:worktree.env | read and change",
+]
