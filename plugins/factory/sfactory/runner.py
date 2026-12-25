@@ -125,7 +125,8 @@ def supervise(argv: list[str], cwd: Path, env: dict, out, log, heard: agentresul
 
 def stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
     """TERM the child's process group, wait for the child to exit up to `grace` seconds (stop_grace()), then KILL what
-    ignored it."""
+    ignored it, and return once the child has ended (its exit is the event: KILL cannot be refused), reaped, so what
+    follows never meets it still running."""
     grace = stop_grace() if grace is None else grace
     try:
         os.killpg(proc.pid, signal.SIGTERM)
@@ -133,11 +134,15 @@ def stop_group(proc: subprocess.Popen, grace: float | None = None) -> None:
     except subprocess.TimeoutExpired:
         pass
     except ProcessLookupError:
+        proc.wait()  # the group is gone already: the child is only reaped here
         return
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)  # what is left of the group, whether or not the child ended on TERM
+    except ProcessLookupError:
         pass
+    except PermissionError:  # a member we may not signal: the child itself is ours
+        proc.kill()
+    proc.wait()
 
 
 # Denied to every agent the factory runs, whatever a project's [agent] allows (a deny wins over an allow, so
