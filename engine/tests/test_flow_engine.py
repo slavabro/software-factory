@@ -836,8 +836,10 @@ class FailureClassTest(EngineCase):
         self.assertEqual(res["state"], "ok")
         crashed, again = self.prompts()
         self.assertEqual(self.session(again), ("resume", self.session(crashed)[1]))  # its own session, by its ID
-        run = runlog.get(res["run_id"])
-        self.assertEqual([(s.step, s.result, s.attempt) for s in run.steps], [("look", "ok", 1)])  # no try of the change
+        run = runlog.get(res["run_id"])  # Temporal tried it once: the world's failure, and the rule's one rerun
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps],
+                         [("look", "failed", runlog.WORLD), ("look", "ok", "")])
+        self.assertEqual((run.failures("look"), run.transients("look")), (0, 1))  # no try of the change
 
     async def test_a_script_step_the_world_failed_runs_again_after_a_pause_and_counts_no_failure(self):
         flaky = f"test -e {self.base}/flaked || {{ touch {self.base}/flaked; exit 75; }}"
@@ -887,13 +889,11 @@ class FailureClassTest(EngineCase):
 
 
 class WorldTimeoutTest(EngineCase):
-    """An agent step whose session timed out (a hang with no sleep: its heartbeat never reached the server)
-    after Temporal's own tries were spent (one here; live, the retry window a long sleep uses up) failed because of the
-    world. The step runs again by itself after a pause, in its own session, and no person is asked."""
+    """An agent step whose session timed out (a hang with no sleep: its heartbeat never reached the server) on
+    Temporal's one try failed because of the world. The step runs again by itself after a pause, in its own session, and no person is asked."""
 
     async def asyncSetUp(self):
         short = (mock.patch.object(flow_wf, "HEARTBEAT_TIMEOUT", timedelta(seconds=10)),
-                 mock.patch.object(flow_wf, "WORLD_TRIES", 1),
                  # the workflow's own numbers, read as it runs: outside the sandbox, which imports its own copy
                  mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()))
         for patch in short:
@@ -940,7 +940,6 @@ class SleptTimeoutTest(EngineCase):
             real(*details)
 
         patches = (mock.patch.object(flow_wf, "HEARTBEAT_TIMEOUT", timedelta(seconds=10)),
-                   mock.patch.object(flow_wf, "WORLD_TRIES", 1),
                    mock.patch.object(worker_mod, "build_workflow_runner", lambda *_: UnsandboxedWorkflowRunner()),
                    mock.patch.object(agent_acts, "HEARTBEAT_EVERY", 0.5),
                    mock.patch.object(agent_acts.activity, "heartbeat", once))

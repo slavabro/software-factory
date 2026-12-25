@@ -704,7 +704,8 @@ class Guards(Department):
         self.assertEqual([(t.what, t.operation) for t in told], [(model.OPERATE, "resume-run"), (model.TRIAGE, "")])
 
     async def test_pausing_a_flows_schedules_is_told_each_time(self) -> None:
-        """Three failures pause the schedules; resumed and failed again, they are paused again, and that is news."""
+        """A run failing the way the one before it did pauses the schedules; resumed and failed again the same way,
+        they are paused again, and that is news."""
         self.merge({".factory/processes/broken.json": json.dumps({
             **BROKEN, "triggers": [{"manual": True}, {"schedule": "0 6 * * 1"}]})})
         self.switch(False)
@@ -719,7 +720,7 @@ class Guards(Department):
         with mock.patch.object(flow_acts, "emit", keep):
             async with self.worker:
                 await self.current()
-                for _ in range(3):
+                for _ in range(2):
                     await self.run_flow("broken")
                 await ops.resume(self.client, self.settings, sid)
                 await self.run_flow("broken")
@@ -1385,7 +1386,7 @@ class Signal(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(got, ActivityError)
         self.assertEqual(called, ["take"])
         got, called = await self.run_signal(sweep=OSError("no origin"))
-        self.assertEqual((got, called), ("opened", ["take", "sweep", "sweep", "sweep"]))
+        self.assertEqual((got, called), ("opened", ["take", "sweep"]))  # one try: the next tick sweeps again
 
     async def test_a_cancelled_one_is_cancelled(self) -> None:
         got, _ = await self.run_signal(cancel=True)
