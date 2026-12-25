@@ -120,7 +120,7 @@ class Starters(unittest.TestCase):
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
         self.assertTrue(any(c[:2] == ["pr", "create"] for c in calls))
         released = next(i for i, c in enumerate(calls) if c[:3] == ["release", "create", "v1.1.0"])
-        self.assertEqual([c[:2] for c in calls[released + 1:]], [["pr", "view"], ["pr", "edit"]])  # the PR's record, to the end
+        self.assertEqual([c[:2] for c in calls[released + 1:]], [["pr", "edit"]])  # the PR given its body, to the end
         self.assertEqual(git("rev-parse", "origin/release-notes-run", cwd=self.repo),
                          git("rev-parse", "HEAD", cwd=self.repo))
 
