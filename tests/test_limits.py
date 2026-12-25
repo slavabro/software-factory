@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import isolation  # noqa: F401 — the user's state is never touched (tests/isolation.py)
@@ -176,6 +177,49 @@ class TheRead(unittest.TestCase):
                   UNTIL)  # open 2 h in the line, 3 h in a flow that is not the line
         got = limits.read(project, UNTIL)
         self.assertEqual((got.tasks, [f.key for f in got.over]), (("1",), ["open_hours"]))
+
+    def test_read_takes_the_window_from_the_run_log_and_reads_only_its_runs_and_the_open_ones(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(base / "state")})
+        env.start()
+        self.addCleanup(env.stop)
+        repo = make_project(base, {"ship": SHIP}, toml="[limits]\nwindow = 2\n")
+        git("fetch", "-q", cwd=repo)
+        project = sdlc.load(config.load(repo))
+        pid = project.cfg.project
+
+        def one(rid: str, subject: str, started: float, ended: float | None, **more: Any) -> dict[str, Any]:
+            return {"id": rid, "project": pid, "process": "ship", "target": "task", "subject": subject,
+                    "started": started * H, "ended": None if ended is None else ended * H, "result": "ok",
+                    "steps": [{"step": "build", "begun": started * H, "ended": None if ended is None else ended * H,
+                               "result": "ok"}], **more}
+        written = write_run([one("old", "0", 50, 49),  # a task long before the window...
+                             one("again", "0", 0.5, None, result=None),  # ...with a run open now: not in the window
+                             one("r1", "1", 10, 9), one("r2", "2", 8, 7), one("r3", "3", 6, 5),
+                             one("r3b", "3", 4, 3),  # the same task again: its first start counts
+                             one("t2", "4", 6, 5),  # the same first start as task 3: the later name goes last
+                             one("skip", "9", 1, 1, result="skipped"),  # a start refused: not the line's
+                             one("later", "8", -1, None, result=None),  # after `until`
+                             {**one("chore", "", 2, 1), "target": "project"}],  # on no task
+                            UNTIL)
+        loaded: list[str] = []
+        real = runlog.find
+
+        def find(*args: Any, **kw: Any) -> list[runlog.Run]:
+            got = real(*args, **kw)
+            loaded.extend(r.id for r in got)
+            return got
+        with mock.patch.object(runlog, "find", find):
+            got = limits.read(project, UNTIL)
+        self.assertEqual(got.tasks, ("3", "4"))
+        self.assertNotIn("old", loaded)  # history before the window is never loaded
+        self.assertNotIn("r1", loaded)
+        self.assertIn("again", loaded)  # an open run counts for how long the line holds a change open
+        # the run log's window is the one the in-memory rule finds over every run
+        by_flow = {"ship": [r for r in written if r.process == "ship"]}
+        self.assertEqual(limits.window_tasks(by_flow, project.cfg.limits, UNTIL), list(got.tasks))
 
 
 if __name__ == "__main__":
