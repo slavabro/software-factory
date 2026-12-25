@@ -814,9 +814,8 @@ class Desk:
             costs = self.readings.ask("costs", "costs", lambda: ops.costs_view(settings))  # never waits for it
             started = (pages.notice("running", "Started", f"{args.get('what', '')}: {args.get('flow_name', '')} runs "
                                     "now; Running now shows where it is.") if args.get("done") == "act" else "")
-            if args.get("done") == "production-settings":  # a PR, or its settings.change run still going: not Done
-                started = (pages.notice("running", "PR opened", f"{args['pr']}; the change applies once you merge it.")
-                           if args.get("pr") else pages.change_started())
+            if args.get("done") == "production-settings":  # its settings.change run opens the PR: not Done
+                started = pages.change_started()
             return Response(200, pages.product_production_page(
                 settings, chosen, machines, control, form, pages.notice("done", "Done", said) if said else started,
                 fleet=fleet, spend=costs,
@@ -926,7 +925,7 @@ class Desk:
             return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
         if path == "/ci/project":
             read = self.ci(settings, name)
-            note = ci_pages.ci_notice(args.get("done", ""), read.value, args.get("pr", ""))
+            note = ci_pages.ci_notice(args.get("done", ""), read.value)
             return Response(200, ci_pages.ci_project_page(settings, name, read, form, note, now))
         try:
             ci_settings, view = ops.ci_pipeline(settings, name, args.get("id", ""))
@@ -1194,7 +1193,7 @@ class Desk:
         if action == "remove-repo":
             return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "about": result.project})
         if action == "ci-settings":
-            return ci_pages.ci_url(project) + "&" + urlencode({"done": "ci-settings", "pr": result["url"]}) + "#settings"
+            return ci_pages.ci_url(project) + "&" + urlencode({"done": "ci-settings"}) + "#settings"
         if action in ("ci-use", "ci-tick"):
             self.readings.of("ci.snapshot").reread(project, partial(ops.ci_snapshot, settings, project))
             return ci_pages.ci_url(project) + "&" + urlencode({"done": action})
@@ -1213,8 +1212,7 @@ class Desk:
                                              "pr": result["url"]}) + "#" + pages.anchor(project)
         if action == "template-override":
             self.github.forget(ops.repo_root(settings, project))
-            return pages.templates_url(project) + "&" + urlencode({"done": "template-override",
-                                                                    "name": f.get("name", ""), "pr": result["url"]})
+            return pages.templates_url(project) + "&" + urlencode({"done": "template-override", "name": f.get("name", "")})
         if action == "trust-stop":
             return pages.flow_url(project, process) + "&" + urlencode({"done": "trust-stop", "step": step})
         if action == "flow-projects":
@@ -1244,15 +1242,13 @@ class Desk:
             return back + "&" + urlencode({"done": "task-sync", **read})
         if action == "tasks-settings":
             self.github.forget(ops.repo_root(settings, project))
-            return backlog_pages.settings_url(project) + "&" + urlencode({"done": "tasks-settings",
-                                                                           "pr": result.get("url", "")})
+            return backlog_pages.settings_url(project) + "&" + urlencode({"done": "tasks-settings"})
         if action.startswith("production-"):
             for kind in ("deploy.record", "deploy.paused", "rollout.run"):
                 for key in [k for k in self.readings.of(kind).keys() if isinstance(k, tuple) and k[0] == project]:
                     self.readings.of(kind).forget(key)  # read again: the next page shows what it did
             self.readings.of("production").forget("all")  # the next page composes the view again, from what it changed
-            pr = {"pr": result["url"]} if action == "production-settings" and isinstance(result, dict) else {}
-            return pages.production_url(project) + "&" + urlencode({"done": action, **pr})
+            return pages.production_url(project) + "&" + urlencode({"done": action})
         if action in ("fleet-set", "fleet-remove"):
             return "/fleet?" + urlencode({"done": action})
         return back

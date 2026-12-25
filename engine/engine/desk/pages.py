@@ -300,8 +300,8 @@ def alert(key: str, word: str, html: str) -> str:
 
 
 def change_started(subject: str = "") -> str:
-    """A settings change whose settings.change run was still going when the page came back: it is started, not done,
-    and Runs shows its run. The one wording for every page that saves settings through a PR."""
+    """A settings change: its settings.change run is started, and opens the PR as it goes (a page never waits on a
+    run), so Runs shows it. The one wording for every page that saves settings through a PR."""
     lead = f"{e(subject)}: " if subject else ""
     return str(ui_detail.callout("running", f'{lead}the change runs now; its PR is opened in a moment '
                                  f'(<a href="/runs">Runs</a> shows its run); it applies once you merge it.',
@@ -604,10 +604,7 @@ def confirm_template_override(settings: EngineSettings, project_id: str, name: s
 
 
 def template_notice(args: dict[str, str]) -> str:
-    if not args.get("pr"):  # the settings.change run still going when the page came back
-        return change_started(args.get("name", ""))
-    return notice("running", "PR opened", f"{args.get('name', '')}: the override is opened as {args.get('pr', '')}; "
-                  "it applies once merged.")
+    return change_started(args.get("name", ""))
 
 
 def project_card(repo: ops.RepoView, gh: RepoGitHub | None, pins: tuple[str, ...] | None, full: bool,

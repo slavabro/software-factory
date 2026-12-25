@@ -570,9 +570,7 @@ def done_notice(args: Mapping[str, str], project_id: str) -> str:
             return notice("done", "Read", "the tracker was read just now.")
         return notice("running", "Reading", "the tracker is still being read.")
     if args.get("done") == "tasks-settings":
-        if not args.get("pr"):  # the settings.change run still going when the page came back
-            return change_started()
-        return notice("active", "PR opened", "the settings change once it merges: " + args.get("pr", ""))
+        return change_started()
     return ""
 
 

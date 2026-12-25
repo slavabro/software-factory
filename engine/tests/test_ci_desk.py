@@ -160,8 +160,7 @@ class CiServedTest(unittest.TestCase, Isolated, Served):
         self.sign_in()
         for name, fake in (("ci_snapshot", lambda settings, name: snap()),
                            ("ci_settings_preview", mock.MagicMock(return_value=[("Stuck after (minutes)", "10", "15")])),
-                           ("ci_settings_save", mock.AsyncMock(return_value={"url": "https://example.com/pr/9",
-                                                                             "workflow": "w"})),
+                           ("ci_settings_save", mock.AsyncMock(return_value={"workflow": "w"})),
                            ("ci_use", mock.MagicMock(return_value=["order: hosted → pool"])),
                            ("ci_tick", mock.MagicMock(return_value=[]))):
             patch = mock.patch.object(ops, name, fake)
@@ -221,11 +220,7 @@ class CiServedTest(unittest.TestCase, Isolated, Served):
         page = self.follow("ci-settings", project="local/demo", stall_minutes="15", confirmed="yes")
         ops.ci_settings_save.assert_called_once_with(None, self.settings, "local/demo", {"stall_minutes": "15"},  # type: ignore[attr-defined]
                                                      who="desk", person=True)
-        self.assertIn("PR opened", page)
-        self.assertIn("https://example.com/pr/9", page)
-        ops.ci_settings_save.return_value = {"url": "", "workflow": "w"}  # type: ignore[attr-defined]
-        page = self.follow("ci-settings", project="local/demo", stall_minutes="15", confirmed="yes")
-        self.assertIn("its PR is opened in a moment", page)  # the run still going: started, with no PR link yet
+        self.assertIn("its PR is opened in a moment", page)  # started: the page never waits on its run
         ops.ci_settings_preview.return_value = []  # type: ignore[attr-defined]
         status, headers, _ = self.post("ci-settings", project="local/demo", stall_minutes="10")
         self.assertIn("Nothing to change", self.get(headers["location"])[2])

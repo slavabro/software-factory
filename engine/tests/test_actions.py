@@ -102,7 +102,8 @@ def settings_change_here(case: unittest.TestCase, key: str = "run-1") -> None:
             made = settingskinds.publish(config.load(ops.repo_root(settings, project_id)), kind, name, fields, key)
         except settingskinds.KindError as e:
             raise ops.OpError(f"Change a setting failed: {e}") from None
-        return {"url": made["url"], "workflow": f"flow/{project_id}/settings-change/{key}"}
+        case.opened = made["url"]  # type: ignore[attr-defined]  # the PR the stand-in run opened
+        return {"workflow": f"flow/{project_id}/settings-change/{key}"}
     for patch in (mock.patch.object(settings_change, "change", change),
                   mock.patch.object(server.Desk, "on_engine", lambda desk, settings, op, *a: asyncio.run(op(None)))):
         patch.start()
@@ -110,9 +111,15 @@ def settings_change_here(case: unittest.TestCase, key: str = "run-1") -> None:
 
 
 class Engine:
-    """A stand-in Temporal client: it keeps every workflow started, and every one terminated."""
+    """A stand-in Temporal client: it keeps every workflow started, and every one terminated. No worker polls it, so
+    a change is never confirmed by its workflow (engine/recorded.py `confirmed`)."""
+
+    namespace = "default"
 
     def __init__(self) -> None:
+        async def describe_task_queue(_: Any) -> Any:
+            return SimpleNamespace(pollers=[])
+        self.workflow_service = SimpleNamespace(describe_task_queue=describe_task_queue)
         self.started: list[tuple[str, Any]] = []
         self.terminated: list[str] = []
         self.signalled: list[tuple[str, str]] = []  # (workflow id, signal)
@@ -498,13 +505,12 @@ class ASaveIsAFlowRun(unittest.IsolatedAsyncioTestCase):
         (bin_dir / "factory").symlink_to(Path(__file__).resolve().parents[2] / "home" / "bin" / "factory")
         (bin_dir / "gh").write_text(SETTINGS_GH)
         (bin_dir / "gh").chmod(0o755)
-        for patch in (mock.patch.dict(os.environ, {
+        patch = mock.patch.dict(os.environ, {
                 "PATH": f"{bin_dir}:{os.environ['PATH']}", "FACTORY_ENGINE_CONFIG": str(install.SETTINGS),
                 "FACTORY_ENGINE_STATE": str(self.base / "state"), "FACTORY_RUNS_DB": str(self.base / "runs.db"),
-                "FACTORY_TASKS_DB": str(self.base / "tasks.db")}),
-                mock.patch.object(actions, "LIGHT_RUN_WAIT", 120.0)):  # a cold worker's first run, never cut short
-            patch.start()
-            self.addCleanup(patch.stop)
+                "FACTORY_TASKS_DB": str(self.base / "tasks.db")})
+        patch.start()
+        self.addCleanup(patch.stop)
         host, port = self.client.service_client.config.target_host.rsplit(":", 1)
         self.settings = EngineSettings(repos=(str(self.repo),), time_zone="UTC", unattended=True, server_host=host,
                                        server_port=int(port))
@@ -525,23 +531,28 @@ class ASaveIsAFlowRun(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_tasks_save_runs_settings_change_and_a_bad_kind_fails_its_run(self):
         from engine import settings_change
+        from engine.workflows.flow import FlowWorkflow
 
         async with self.worker:
             await self.current()
             made = await settings_change.change(self.client, self.settings, PROJECT, "tasks", "",
                                                 {"tracker_kind": "github", "tracker.repo": "o/demo"}, "desk", True)
-            self.assertEqual(made["url"], "https://github.com/o/demo/pull/7")
-            [run] = runlog.runs(PROJECT, "settings-change")
-            self.assertEqual((run.result, run.who), ("ok", "desk"))
-            self.assertEqual([link["url"] for o in runlog.outputs(run.id) for link in o["links"]], [made["url"]])
+            [run] = runlog.runs(PROJECT, "settings-change")  # on record when the change returns: no wait for its end
+            self.assertEqual((run.workflow, run.who), (made["workflow"], "desk"))
+            self.assertEqual((await self.client.get_workflow_handle_for(FlowWorkflow.run, made["workflow"]).result()).state,
+                             "ok")
+            self.assertEqual([link["url"] for o in runlog.outputs(run.id) for link in o["links"]],
+                             ["https://github.com/o/demo/pull/7"])
             changed = subprocess.run(["git", "diff", "--name-only", "origin/main",
                                       f"origin/factory/tasks-settings-{run.id}"], cwd=self.repo, capture_output=True,
                                      text=True, check=True).stdout.split()
             self.assertEqual(changed, [".factory/tasks.toml"])  # the PR changes only tasks.toml
-            with self.assertRaisesRegex(ops.OpError, "no kind of settings 'secrets'"):
-                await settings_change.change(self.client, self.settings, PROJECT, "secrets", "", {}, "desk", True)
+            bad = await settings_change.change(self.client, self.settings, PROJECT, "secrets", "", {}, "desk", True)
+            ended = await self.client.get_workflow_handle_for(FlowWorkflow.run, bad["workflow"]).result()
+            self.assertEqual(ended.state, "failed")
             [failed] = [r for r in runlog.runs(PROJECT, "settings-change") if r.id != run.id]
             self.assertEqual(failed.result, "failed")
+            self.assertIn("no kind of settings 'secrets'", ended.summary or runlog.why(failed))
 
 
 class TheFacesOwnSavesOpenTheKindsPR(Base):
@@ -576,10 +587,10 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
 
     def test_a_ci_save_opens_its_pr_on_the_ci_branch_and_refuses_a_change_to_nothing(self):
         made = asyncio.run(ops.ci_settings_save(None, self.s, PROJECT, {"stall_minutes": "17"}, who="desk"))  # type: ignore[arg-type]
-        self.assertEqual(made, {"url": "https://github.com/o/demo/pull/7",
-                                "workflow": f"flow/{PROJECT}/settings-change/run-1"})
+        self.assertEqual((made, self.opened), ({"workflow": f"flow/{PROJECT}/settings-change/run-1"},
+                                               "https://github.com/o/demo/pull/7"))
         self.assertIn(".factory.toml", self.changed("factory/ci-settings-run-1"))
-        self.assertEqual(self.logged("ci-settings"), [{"pr": made["url"], "workflow": made["workflow"]}])
+        self.assertEqual(self.logged("ci-settings"), [made])
         self.merged("factory/ci-settings-run-1")
         with self.assertRaisesRegex(ops.OpError, "nothing to change: the form matches the project's \\[ci\\]"):
             asyncio.run(ops.ci_settings_save(None, self.s, PROJECT, {"stall_minutes": "17"}, who="desk"))  # type: ignore[arg-type]
@@ -590,9 +601,9 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
 
         form = {"tracker_kind": "github", "tracker.repo": "o/demo"}
         made = asyncio.run(backlog.settings_save(None, self.s, PROJECT, form, who="desk"))  # type: ignore[arg-type]
-        self.assertEqual(made["url"], "https://github.com/o/demo/pull/7")
+        self.assertEqual(self.opened, "https://github.com/o/demo/pull/7")
         self.assertEqual(self.changed("factory/tasks-settings-run-1"), [".factory/tasks.toml"])
-        self.assertEqual(self.logged("tasks-settings"), [{"pr": made["url"], "workflow": made["workflow"]}])
+        self.assertEqual(self.logged("tasks-settings"), [made])
         self.merged("factory/tasks-settings-run-1")
         settings_change_here(self, "run-2")  # the next save is its own run (the same key is a retry of the first)
         with self.assertRaisesRegex(ops.OpError, "nothing to change: the form matches .factory/tasks.toml"):

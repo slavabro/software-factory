@@ -378,8 +378,8 @@ another (docs/factory-sdlc.md, "Targets"). The Desk, `factory task …`, `factor
 `flow/<project>/<process>/<target>-<subject>`, and one run per subject is open at a time.
 
 **The Desk's new-task form** says what its flow does, so when that flow spends nothing and touches no production, one
-press starts it; otherwise the confirm page comes first. The Desk waits briefly for a light run, so the page it shows
-next holds the change (a new task opens in its drawer), and a failed run is said as an error.
+press starts it; otherwise the confirm page comes first. The Desk returns once the run is recorded and never waits on
+it: the board says it runs, and shows the new task as the run makes it (a failed run says why on its page and in Runs).
 
 **A task from your words** (`task.capture`, the new-task form's first box; `factory task new --ask "…"`). The
 `task-intake` flow: **gather** (a script writes your words, what each field may hold, the tasks, the open PRs and the

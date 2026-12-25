@@ -430,12 +430,10 @@ def _lines(text: str) -> str:
     return "<br>".join(e(x) for x in text.splitlines()) or "—"
 
 
-def ci_notice(done: str, snap: Snapshot | None, pr: str = "") -> str:
+def ci_notice(done: str, snap: Snapshot | None) -> str:
     """What the change did, read back from the CI system after the redirect (never echoed from the form)."""
     if done == "ci-settings":
-        if not pr:  # the settings.change run still going when the page came back
-            return change_started()
-        return notice("running", "PR opened", f"the change to [ci] is {pr}; it applies once you merge it")
+        return change_started()
     if snap is None or done not in ("ci-use", "ci-tick"):
         return ""
     where = f"CI runs on {snap.current or 'no target yet'}; order {' → '.join(snap.order)}"
