@@ -17,7 +17,9 @@ from engine.desk import act_pages, backlog_pages, ci_pages, flows_pages, inbox_p
 from engine.desk import overview as overview_page
 from engine.desk.repos import CI, PR, RepoGitHub
 from engine.factory import ci_model, ci_settings, ci_view, ci_write, flowlib, runlog
+from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
+from engine.factory import flowstats as factory_flowstats
 from engine.factory import report_layout, report_page
 from engine.factory import templates as factory_templates
 from engine.factory import tasks_model, tasks_port, tasks_settings, tasks_store
@@ -602,8 +604,9 @@ def project_settings() -> str:
     return settings_pages.settings_page(settings(), PROJECT, view, "", TOKEN, "", "")
 
 
-def _figure(key: str, words: str, value: float | None, limit: int, backing: int, unit: str = "hours") -> dict[str, Any]:
-    least = 3
+def _figure(key: str, words: str, value: float | None, backing: int, unit: str = "hours") -> dict[str, Any]:
+    """One figure as the `limits` read gives it, against the project's default limit of that key."""
+    limit, least = getattr(factory_config.Limits(), key), factory_flowstats.MIN_RUNS
     return {"key": key, "words": words, "unit": unit, "value": value, "limit": limit, "backing": backing,
             "least": least, "over": value is not None and backing >= least and value > limit}
 
@@ -613,11 +616,14 @@ def line() -> str:
     places and one waiting, and a week of the ruler."""
     from engine.desk import line_pages
 
-    limits = {"window": 20, "tasks": ["1.1", "1.2", "1.3"], "until": "", "over": ["lead_hours"],
-              "stops": ["lead_hours"], "ended": None, "says": "lead time is 30.0 h, over its limit of 24 h",
-              "figures": [_figure("lead_hours", "lead time", 30.0, 24, 12), _figure("failed_percent", "failed",
-                                                                                   10, 20, 12, "percent"),
-                          _figure("open_hours", "open", None, 48, 0)]}
+    window = factory_config.Limits().window
+    lead = _figure("lead_hours", "lead time", factory_config.Limits().lead_hours * 1.5, window)
+    limits = {"window": window, "tasks": ["1.1", "1.2", "1.3"], "until": "", "over": ["lead_hours"],
+              "stops": ["lead_hours"], "ended": None,
+              "says": f"lead time is {lead['value']:.1f} h, over its limit of {lead['limit']} h",
+              "figures": [lead, _figure("failed_percent", "failed", factory_config.Limits().failed_percent / 2, window,
+                                        "percent"),
+                          _figure("open_hours", "open", None, 0)]}
     landing = {"held": "main's checks are red", "since": _at(-40),
                "queue": [{"pr": 71, "title": "Fix the flaky checkout test", "state": "queued", "priority": 1,
                           "reason": "", "outcome": "", "updated": _at(-12)},
@@ -636,7 +642,8 @@ def line() -> str:
         "feature-delivery": {"name": "Feature delivery", "runs": 9, "median": median, "failed_share": 0.11,
                              "classes": {"flaky": 1}, "repeated_share": 0.22, "landings": 7,
                              "rollout_failed_share": 0.0},
-        "fix": {"name": "Fix", "runs": 4, "median": dict(median, seconds=1800), "failed_share": 0.0, "classes": {},
+        "fix": {"name": "Fix", "runs": 4, "median": {k: v / 3 for k, v in median.items()}, "failed_share": 0.0,
+                "classes": {},
                 "repeated_share": 0.0, "landings": 4, "rollout_failed_share": 0.25}}}
     return line_pages.line_page(settings(), PROJECT, "7d", {"limits": (limits, ""), "landing": (landing, ""),
                                                             "places": (places, ""), "ruler": (ruler, "")})
