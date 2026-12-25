@@ -706,14 +706,18 @@ starts again at the run that refreshes it). Nothing is searched for or worked ou
 there is none yet (the engine's first run on the work makes it; a run in a developer's own session never passes through the engine,
 so it has none). The Backlog's task panel and the Inbox link to a report only where the file is readable.
 
-**The report before an approval** is a page, not a block of that file. Feature delivery's step *Write the report* (block
-`factory:report`, skill `report`; the block carries what it makes and the check) makes `brief.html`, a visual page the
-agent designs for the task from short guidelines and no template, and `finding.txt`, what is asked in one sentence. The approval that follows lists the page in
+**The report before an approval** is a page, not a block of that file: `brief.html`, and `finding.txt`, what is asked in
+one sentence. Feature delivery's design approval gets it from code, *Show the design* (block `factory:design-brief`,
+`factory step design-brief`): the design's REVIEW.md as its author wrote it, what the person decides on first (what it
+does, open questions, key decisions, promises that change), then the looks it will get; the sentence is "Approve the
+design of task KEY" and REVIEW.md's "What This Does" sentence. A flow's own page that needs judgement to compose is the
+step *Write the report* (block `factory:report`, skill `report`; the block carries what it makes and the check), a
+visual page the agent designs from short guidelines and no template. The approval that follows lists the page in
 `review.files`: the Inbox draws it in place under the ask, folds everything else and shows small answer buttons; the terminal brief prints the finding and the page's
 path. The page is shown sandboxed (no script, nothing loaded from elsewhere; pictures kept beside it are inlined), and
 `factory page check`, run after the step, sends back what would not draw (`sfactory/keptpage.py`). Any flow that wants to
 present something to a person adds the same step. A step that leaves either file missing or empty fails. The merge
-question's page is code's, not an agent's: *Show the merge* (block `factory:merge-brief`, `factory step merge-brief`)
+question's page is code's too: *Show the merge* (block `factory:merge-brief`, `factory step merge-brief`)
 makes both files from what the run recorded (the checks on the commit asked about, the looks and their pictures, the
 evals, the review gate's block), each in its own step's words, and says a record that is missing. No agent step may
 come between the review and CI and a step that asks about the head (`binds: head`): the factory commits what an agent
