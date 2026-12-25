@@ -2185,12 +2185,6 @@ def check(cfg: Config) -> Report:
         return any((cfg.root / d / skill / "SKILL.md").is_file() for d in cfg.sdlc.skills_dirs)
 
     report.errors += [f"{cfg.root / CONFIG_NAME}: {p}" for p in lenses.problems(cfg, skill_exists)]
-    from . import designscope
-
-    if old := designscope.carrying_files(cfg):
-        report.warnings.append(f"{len(old)} designs list their files in the `## Scope` block, as they were approved: "
-                               "each is read as approved; move the list to its Files table when it is next edited ("
-                               + ", ".join(old) + ")")
     report.warnings += [f"{CONFIG_NAME}: `{old}` is replaced by `{new}`: every step that names it runs the repo's block"
                         for old, new in project.replaced.items()]
     for pid, proc in project.processes.items():  # a copy of a shipped flow is its owner's: say when the factory's moved on
