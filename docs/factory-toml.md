@@ -660,6 +660,13 @@ across the departments. The same sections live in two places:
 | `~/.config/solo/factory.toml` (`FACTORY_USER_CONFIG`; only these sections) | the org (rename, describe or extend a department, add one, map any skill), overall budgets |
 | a repo's `.factory.toml` | `[org.skills]` / `[org.agents]` / `[org.capabilities]` for the repo's own names only, its budgets (they count only its spend), `[cost]` keys that win for its turns, `[efficiency] runtime_usage` |
 
+The user file is shown and changed from every face: the Desk's Costs page (spend, budgets, the org) and Machines page
+(this machine's `[machine]`), the API's `user-settings` read and `user-set` action, and `factory engine get
+user-settings` / `factory engine do user-set cost.plan_monthly_usd=100`. It is yours, not a repository's, so a
+change is written at once and logged, under a lock, with the rest of the file kept as written; the readers every run
+uses check it first, and it is written whole or not at all. A table is given as its TOML, with its header
+(`sfactory/usersettings.py`).
+
 ### The org
 
 The default org ships with the factory (`plugins/factory/sfactory/org.toml`), in the shape of a product's org

@@ -664,5 +664,48 @@ class TheFacesOwnSavesOpenTheKindsPR(Base):
             ops.project_settings_preview(self.s, PROJECT, {"lens": "[limits]\nwindow = 3\n"})
 
 
+class ThePersonsOwnSettings(Base):
+    """CLAUDE.md rule 12 for ~/.config/solo/factory.toml: the `user-settings` read shows every setting of it, and
+    `user-set` changes it from every face, directly and logged, as the engine's own settings are; the Desk draws
+    spend, budgets and the org on Costs and this machine's [machine] on Machines."""
+
+    def setUp(self):
+        super().setUp()
+        self.s = self.settings()
+        from engine.factory import costconfig
+        self.file = self.base / "factory.toml"
+        self.file.write_text('[cost]\nplan_monthly_usd = 200  # the plan\n')
+        patch = mock.patch.object(costconfig, "USER_CONFIG", self.file)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_shown_changed_logged_and_drawn(self):
+        from engine import api
+        from engine.desk import user_pages
+
+        ctx = api.Ctx(self.s, "desk", lambda op: None, None, None)
+        read = api.perform(api.READS["user-settings"], ctx, {})
+        rows = {r["name"]: r for r in read["settings"]}
+        self.assertEqual(rows["cost.plan_monthly_usd"]["written"], 200)
+        shown = api.perform(api.ACTIONS["user-set"], ctx, {"cost.plan_monthly_usd": "100"}, preview=True)
+        self.assertEqual(shown["changes"], [{"what": "cost.plan_monthly_usd", "now": "200", "after": "100"}])
+        self.assertIn("plan_monthly_usd = 200", self.file.read_text())  # a preview writes nothing
+        with self.assertRaisesRegex(api.Refused, "a number"):
+            api.perform(api.ACTIONS["user-set"], ctx, {"cost.stale_hours": "soon"}, preview=True)
+        api.perform(api.ACTIONS["user-set"], ctx, {"cost.plan_monthly_usd": "100"})
+        self.assertIn("plan_monthly_usd = 100  # the plan", self.file.read_text())
+        self.assertEqual([c.before for c in ops.read_actions(self.s) if c.action == "user-set"],
+                         [[["cost.plan_monthly_usd", "200", "100"]]])
+        read = api.perform(api.READS["user-settings"], ctx, {})
+        costs = user_pages.user_part(read, ("cost", "budgets", "org"), "tok", "costs")
+        self.assertIn('action="/act/user-set"', costs)
+        self.assertIn('name="cost.plan_monthly_usd" value="100"', costs)
+        self.assertIn('name="budgets"', costs)
+        self.assertNotIn('name="machine.package_manager"', costs)
+        machine = user_pages.user_part(read, ("machine",), "tok", "fleet")
+        self.assertIn('name="machine.package_manager"', machine)
+        self.assertNotIn("<form", user_pages.user_part(read, ("machine",), "", "fleet"))  # read-only, signed out
+
+
 if __name__ == "__main__":
     unittest.main()

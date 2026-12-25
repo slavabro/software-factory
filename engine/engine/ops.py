@@ -75,6 +75,7 @@ from engine.factory import goals as factory_goals
 from engine.factory import lane_queue
 from engine.factory import limits as factory_limits
 from engine.factory import org as factory_org
+from engine.factory import usersettings as factory_usersettings
 from engine.factory import runlog as factory_runlog
 from engine.factory import closed as factory_closed
 from engine.factory import sdlc as factory_sdlc
@@ -2790,6 +2791,41 @@ async def project_settings_save(client: Client, settings: EngineSettings, projec
     log_action(settings, who, "settings-set", project_id, [list(r) for r in rows],
                {"pr": made["url"], "workflow": made["workflow"]})
     return made
+
+
+def user_settings() -> dict[str, Any]:
+    """The person's own settings in ~/.config/solo/factory.toml (usersettings.shown): spend, budgets, the org and
+    this machine's [machine], each with what the file says."""
+    try:
+        shown: dict[str, Any] = factory_usersettings.shown()
+    except factory_usersettings.UserSettingsError as e:
+        raise OpError(str(e)) from None
+    return shown
+
+
+def user_settings_preview(fields: dict[str, str]) -> list[tuple[str, str, str]]:
+    """What a change to the person's own settings would do, checked by every run's readers; nothing is written."""
+    try:
+        rows: list[tuple[str, str, str]] = factory_usersettings.preview(fields)
+    except factory_usersettings.UserSettingsError as e:
+        raise OpError(str(e)) from None
+    if not rows:
+        raise OpError("nothing to change: the file already says that")
+    return rows
+
+
+def set_user_settings(settings: EngineSettings, fields: dict[str, str], who: Who = "cli") -> list[tuple[str, str, str]]:
+    """The change written to the file directly (it is this machine's person's, not a repository's), whole or not at
+    all, and logged with each setting before and after."""
+    try:
+        rows: list[tuple[str, str, str]] = factory_usersettings.edit(fields)
+    except factory_usersettings.UserSettingsError as e:
+        raise OpError(str(e)) from None
+    if not rows:
+        raise OpError("nothing to change: the file already says that")
+    log_action(settings, who, "user-set", str(factory_usersettings.costconfig.USER_CONFIG), [list(r) for r in rows],
+               None)
+    return rows
 
 
 def ci_settings_preview(settings: EngineSettings, project_id: str, fields: dict[str, str]) -> list[tuple[str, str, str]]:

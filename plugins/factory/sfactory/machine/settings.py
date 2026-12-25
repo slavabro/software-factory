@@ -72,6 +72,11 @@ def local(path: Path | None = None) -> LocalSettings:
         raw = tomllib.loads(path.read_text()).get("machine", {})
     except tomllib.TOMLDecodeError as e:
         raise MachineError(f"{path}: {e}") from None
+    return local_from(raw, path)
+
+
+def local_from(raw: object, path: Path) -> LocalSettings:
+    """This machine's [machine] from its parsed table: what `local` reads, and what a change is checked by."""
     where = f"{path}: machine"
     if not isinstance(raw, dict) or (bad := sorted(set(raw) - LOCAL_KEYS)):
         raise MachineError(f"{where}: unknown {', '.join(bad) if isinstance(raw, dict) else 'shape'} "
