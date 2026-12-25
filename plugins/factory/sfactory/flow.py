@@ -2439,8 +2439,8 @@ def ruler(project: sdlc.Project, repo: Path, since: dt.datetime, until: dt.datet
             if (runlog.parse_ts(r.started) or until) < until]
     waits = person_waits(project.cfg.project, runs, since, until)
     lane = lane_queue.entries(project.cfg.project)
-    found = {"outputs": runlog.outputs_of(project.cfg.project, since), "keys": cause_keys(runs),
-             "reasons": runlog.reasons(project.cfg.project, since)}  # where time was lost (flowstats.lost)
+    found = {"outputs": runlog.outputs_of(r.id for r in runs), "keys": cause_keys(runs),
+             "reasons": runlog.reasons_of(r.id for r in runs)}  # where time was lost (flowstats.lost): the window's
     flows: dict[str, Any] = {}
     for pid in sorted(project.processes):
         if process and pid != process:

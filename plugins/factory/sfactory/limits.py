@@ -90,6 +90,16 @@ def _merged(units: Sequence[flowstats.Elapsed], end: str) -> flowstats.Elapsed:
                              tuple(x for u in units for x in u.lost))
 
 
+def window_tasks(runs: Mapping[str, Sequence[runlog.Run]], limits: config_mod.Limits, until: dt.datetime) -> list[str]:
+    """The window: the last `limits.window` tasks the line started before `until`, oldest first, by their first run's
+    start. A run on no task, a refused start and one started later are not the line's."""
+    first: dict[str, str] = {}
+    for r in (r for rs in runs.values() for r in rs):
+        if r.on("task") and r.result != "skipped" and (runlog.parse_ts(r.started) or until) < until:
+            first[r.subject] = min(first.get(r.subject, r.started), r.started)
+    return sorted(first, key=lambda k: (first[k], k))[-limits.window:]
+
+
 def judge(runs: Mapping[str, Sequence[runlog.Run]], plans: Mapping[str, Sequence[Mapping[str, Any]]],
           limits: config_mod.Limits, until: dt.datetime, waits: Mapping[tuple[str, int], float] | None = None,
           lane: Sequence[Any] = (), **found: Any) -> Reading:
@@ -100,10 +110,7 @@ def judge(runs: Mapping[str, Sequence[runlog.Run]], plans: Mapping[str, Sequence
     end = until.isoformat(timespec="microseconds")
     live = {pid: [r for r in rs if r.on("task") and r.result != "skipped" and (runlog.parse_ts(r.started) or until) < until]
             for pid, rs in runs.items()}
-    first: dict[str, str] = {}
-    for r in (r for rs in live.values() for r in rs):
-        first[r.subject] = min(first.get(r.subject, r.started), r.started)
-    window = sorted(first, key=lambda k: (first[k], k))[-limits.window:]
+    window = window_tasks(live, limits, until)
     chosen = set(window)
     rules = [flowstats.rule([r for r in rs if r.subject in chosen], plans[pid], until, waits, lane, **found)
              for pid, rs in live.items()]
@@ -157,6 +164,9 @@ def read(project: sdlc.Project, until: dt.datetime | None = None) -> Reading:
     from .merge import queue as lane_queue
 
     pid = project.cfg.project
+    chosen = set(window_tasks(runs, project.cfg.limits, until))
+    mine = [r for r in every if r.on("task") and r.subject in chosen]  # only the window's runs are read further:
+    ids = [r.id for r in mine]  # the work grows with the window, not with the run log's history
     return judge(runs, plans, project.cfg.limits, until, flow.person_waits(pid, every, None, until),
-                 lane_queue.entries(pid), outputs=runlog.outputs_of(pid), keys=flow.cause_keys(every),
-                 reasons=runlog.reasons(pid))
+                 lane_queue.entries(pid), outputs=runlog.outputs_of(ids), keys=flow.cause_keys(mine),
+                 reasons=runlog.reasons_of(ids))
