@@ -1143,24 +1143,36 @@ def _previous_text(run: runlog.Run, last: runlog.StepRow, record: dict[str, Any]
     ]) + "\n"
 
 
-def _changes_text(project: sdlc.Project, root: Path, base: str, now: str) -> str:
-    """changes.md: each path that differs between the work as the step's last attempt left it (`base`) and the work
-    as this attempt began (`now`, the tree `_open_outputs` recorded), with the command that shows one path's patch:
-    the agent reads a diff only where it needs one. Git gets `REENTRY_GIT_TIMEOUT` per read: a hung git is "could not
-    be told", never a step that fails."""
+def _changes_text(project: sdlc.Project, root: Path, base: str, now: str, now_head: str = "") -> str:
+    """changes.md: each path of the branch's own that differs between the work as the step's last attempt left it
+    (`base`, its commit) and the work as this attempt began (`now`, the tree `_open_outputs` recorded, on the commit
+    `now_head`), with the command that shows one path's patch: the agent reads a diff only where it needs one. A path
+    only the catch-up merge of the default branch changed is the default branch's, not the branch's: it is counted in
+    one line, never listed (`outputs.branch_paths`; when that cannot be told every path is listed). Git gets
+    `REENTRY_GIT_TIMEOUT` per read: a hung git is "could not be told", never a step that fails."""
     title = "# What changed since your last attempt\n\n"
     files = None
+    theirs: list[dict[str, Any]] = []
     if base and now:
         try:
             files = outputs.changes(root, base, now, outputs.sort_rules(project.cfg), timeout=REENTRY_GIT_TIMEOUT)
+            branch = project.cfg.default_branch
+            mine = (outputs.branch_paths(root, base, base, branch, timeout=REENTRY_GIT_TIMEOUT) if now_head else None)
+            ours = outputs.branch_paths(root, now_head, now, branch, timeout=REENTRY_GIT_TIMEOUT) if mine is not None else None
+            if mine is not None and ours is not None:
+                theirs = [f for f in files if f["path"] not in mine | ours]
+                files = [f for f in files if f["path"] in mine | ours]
         except (OSError, subprocess.SubprocessError):  # a pruned base, no repo, a hung git: unknown, never a failure
             files = None
     if files is None:
         return title + "It could not be told: read the work as it is.\n"
+    merged = ([f"The merge of origin/{project.cfg.default_branch} brought in {len(theirs)} path(s) besides: not this "
+               "branch's change."] if theirs else [])
     if not files:
-        return title + "Nothing in the work changed.\n"
+        return title + "\n".join(["Nothing of the branch's own changed." if theirs else "Nothing in the work changed.",
+                                  *merged]) + "\n"
     lines = [f"{len(files)} path(s) changed. The patch of one: `git diff {base} -- <path>` (a path added since and "
-             "not committed shows no patch there: read the file itself).", ""]
+             "not committed shows no patch there: read the file itself).", *merged, ""]
     lines += [f"- {f['path']}: {f['change']}" + (f" (+{f['added']} -{f['removed']})" if f["added"] is not None else "")
               for f in files[:FILES_SHOWN]]
     if len(files) > FILES_SHOWN:
@@ -1168,11 +1180,63 @@ def _changes_text(project: sdlc.Project, root: Path, base: str, now: str) -> str
     return title + "\n".join(lines) + "\n"
 
 
+FULL_REVIEW = "full review"  # the person's words that ask a review gate to review in full (any case)
+
+
+def review_plan(project: sdlc.Project, run: runlog.Run, step: str, root: Path,
+                chosen: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """What the review gate `step` of the run reviews when it runs again (`lenses.plan_review`), from state alone: its
+    latest attempt that ended ok and kept a report (`lenses.REPORT`), the person's words since (FULL_REVIEW asks for a
+    full one), the bar the step after it holds the report to (`factory:review-bar`'s `fix`), and the branch's own change
+    since that report's head (a path only the default branch's catch-up merge changed is not the branch's:
+    `outputs.branch_paths`). None when the step has not ended before in the run."""
+    rows = [r for r in run.steps if r.step == step and r.ended]
+    if not rows:
+        return None
+    records = {o["seq"]: o for o in runlog.outputs(run.id)}
+    earlier, since = None, rows[-1].seq
+    for r in reversed(rows):
+        if r.result == "ok" and any(k.get("name") == lenses.REPORT for k in records.get(r.seq, {}).get("kept") or []):
+            earlier, _ = lenses.read_report(outputs.folder(run.id, step, r.attempt) / lenses.REPORT)
+            since = r.seq
+            break
+    words = " ".join(str(records.get(r.seq, {}).get("note") or "") for r in run.steps
+                     if r.seq > since and r.result in ("changes", "revise"))
+    entries = plan(project, run.process)
+    order = [e["id"] for e in entries]
+    bars = [e for e in entries[order.index(step) + 1:] if e["block"] == lenses.BAR_BLOCK] if step in order else []
+    bar = lenses.bar_of(input_values(project, run, bars[0], 1).get("fix", "")) if bars else lenses.bar_of("")
+    moved: list[str] | None = None
+    added: list[str] = []
+    head = str((earlier or {}).get("head") or "")
+    if earlier is not None and head:
+        branch = project.cfg.default_branch
+        try:
+            names = outputs._git(root, "diff", "--name-only", "-z", "--no-renames", head, "HEAD",
+                                 timeout=REENTRY_GIT_TIMEOUT)
+            mine = outputs.branch_paths(root, head, head, branch, timeout=REENTRY_GIT_TIMEOUT)
+            ours = outputs.branch_paths(root, "HEAD", "HEAD", branch, timeout=REENTRY_GIT_TIMEOUT)
+            if mine is not None and ours is not None:
+                moved = [n for n in names.split("\0") if n and n in mine | ours]
+                if moved:
+                    added = lenses.added_lines(outputs._git(root, "diff", "-U0", "--no-renames", head, "HEAD", "--",
+                                                            *moved, timeout=REENTRY_GIT_TIMEOUT))
+        except (OSError, subprocess.SubprocessError):  # a head git no longer has, a hung git: unknown, so full
+            moved = None
+    calls = ({c["name"] for c in lenses.calls_for(project.cfg, "code", paths=moved, added=added)["lenses"]}
+             if moved else set())
+    rules = config_mod.protected_paths(project.cfg)
+    rules_moved = bool(moved and lenses.matching([*rules, *(f"{r}/**" for r in rules), "CLAUDE.md", "**/CLAUDE.md"],
+                                                 moved))
+    return lenses.plan_review(chosen, earlier=earlier, asked_full=FULL_REVIEW in words.lower(), moved=moved,
+                              moved_calls=calls, rules_moved=rules_moved, bar=bar)
+
+
 def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any], row: runlog.StepRow) -> None:
     """Write the files `reentry_files` names that are missing: once per attempt, so a begin tried again changes
     nothing and one cut off before it wrote them writes the rest. Called after `_open_outputs`, which recorded the tree
-    this attempt begins from (after the catch-up merge), so changes.md holds what the merge brought in and never the
-    attempt's own work. Each file is written whole (a temporary file, then a rename). A file that cannot be written
+    this attempt begins from (after the catch-up merge), so changes.md never holds the attempt's own work, and counts
+    what the merge brought in apart from the branch's own change. Each file is written whole (a temporary file, then a rename). A file that cannot be written
     (`OSError`, a folder it may not look in among them) is left unwritten: the step begins as usual."""
     try:
         missing = [p for p in reentry_files(run, entry, row.attempt) if not p.exists()]
@@ -1186,7 +1250,8 @@ def _write_reentry(project: sdlc.Project, run: runlog.Run, entry: dict[str, Any]
             "previous.md": lambda: _previous_text(run, last, record),
             "changes.md": lambda: _changes_text(project, Path(run.root),
                                                 record.get("head") or record.get("after") or "",
-                                                records.get(row.seq, {}).get("base") or ""),
+                                                records.get(row.seq, {}).get("base") or "",
+                                                records.get(row.seq, {}).get("head") or ""),
         }
         missing[0].parent.mkdir(parents=True, exist_ok=True)
         for path in missing:
