@@ -960,7 +960,8 @@ def build_rows(live: Live) -> str:
         elif server.may_stop:
             state = mark("drained") + ' <span class="note">nothing open on it; retired at the next upgrade</span>'
         elif server.settling:
-            state = mark("draining") + ' <span class="note">replaced moments ago; retired at the next upgrade</span>'
+            state = mark("draining") + (' <span class="note">replaced; retired at an upgrade once the server calls it '
+                                        'drained</span>')
         elif server.held_by_upkeep:
             state = mark("draining") + (' <span class="note">only the engine\'s upkeep is on it; it moves off at the '
                                         'next upgrade</span>')
@@ -974,7 +975,8 @@ def build_rows(live: Live) -> str:
             worker = e(f"worker polling (last {ago(time.time() - polled.timestamp())})" if polled else "no worker polling")
         items.append(f"<code>{e(b.build_id)}</code> {state}<div class=\"note\">from commit "
                      f"<code>{e(short(b.commit))}</code> · {worker}</div>")
-    return str(ui_detail.plain_list(items))
+    kept = ops.kept_words(snap.builds)
+    return (f"<p>{e(kept)}</p>" if kept else "") + str(ui_detail.plain_list(items))
 
 
 DEPLOY_WORDS = {"running": ("running", "Deploying"), "done": ("done", "Deployed"), "failed": ("failed", "Failed"),
