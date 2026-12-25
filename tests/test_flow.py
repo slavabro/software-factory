@@ -1294,7 +1294,7 @@ class PreapprovedTests(Base):
     """A human step a run was started to pass (its data says so) and an earlier step agreed to (it kept a file): through
     `flow.advance` on the shipped flows' own plans and a real run log; nothing runs."""
 
-    RULE = {"data": "design_preapproved", "if_kept": {"from": "review", "file": "auto-ok.md"}}
+    RULE = {"data": "design_preapproved", "if_kept": {"from": "design-unasked", "file": "auto-ok.md"}}
 
     def setUp(self):
         super().setUp()
@@ -1310,13 +1310,14 @@ class PreapprovedTests(Base):
         return view["step"]["id"] if view["state"] == "step" else f"done:{view['result']}"
 
     def to_approval(self, run_id: str, kept: int | None) -> None:
-        """Every step up to the design approval ends ok; the review keeps `auto-ok.md` of `kept` bytes (None: none)."""
+        """Every step up to the design approval ends ok; the rule after the review keeps `auto-ok.md` of `kept` bytes
+        (None: none)."""
         order = [e["id"] for e in flow.plan(self.p, runlog.get(run_id).process)]
         first = order.index(self.next(run_id))
         for step in order[first:order.index("approve")]:
             row = runlog.begin(run_id, step)
             runlog.output_begin(run_id, row.seq, step, row.attempt, "")
-            if step == "review" and kept is not None:
+            if step == "design-unasked" and kept is not None:
                 runlog.output_end(run_id, row.seq, kept=[{"name": "auto-ok.md", "bytes": kept, "sha256": ""}])
             runlog.end(run_id, "ok")
 
@@ -1340,8 +1341,8 @@ class PreapprovedTests(Base):
     def test_only_the_latest_review_counts(self):
         run_id = self.start(design_preapproved="yes")
         self.to_approval(run_id, 40)
-        row = runlog.begin(run_id, "review")  # reviewed once more, and this time it kept no file
-        runlog.output_begin(run_id, row.seq, "review", row.attempt, "")
+        row = runlog.begin(run_id, "design-unasked")  # judged once more, and this time it kept no file
+        runlog.output_begin(run_id, row.seq, "design-unasked", row.attempt, "")
         runlog.end(run_id, "ok")
         entry = {e["id"]: e for e in flow.plan(self.p, "feature-delivery")}["approve"]
         self.assertFalse(flow.preapproved(self.p, runlog.get(run_id), entry))

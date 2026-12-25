@@ -3,10 +3,14 @@ skill = "review-design"
 runs_in = ["engine", "session"]
 
 [defaults]
+# its typed findings and the red flags it names, which the rule after it (`factory:design-unasked`) reads
+makes = ["review.json", "flags.json"]
 # the design's own rules, after every step that writes it (design, revision, review): a failing check goes back to the
 # same session, before anything later reads the design. It judges from the run: a run on no task's design has
-# nothing to check. Then REVIEW.md's file lists are drawn from the Files table: code's, never an agent's copy
+# nothing to check. Then REVIEW.md's file lists are drawn from the Files table (code's, never an agent's copy), and
+# what the review keeps is in shape.
 after = [
   { name = "the design holds: it is there, its looks and its scope are declared right, and the task's blockers are links on it", run = "factory task step scope" },
   { name = "REVIEW.md lists the Files table's files", run = "factory task step review-files" },
+  { name = "its findings and red flags are kept in shape", run = "factory task step review-kept" },
 ]
