@@ -33,7 +33,7 @@ import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
-from collections.abc import Container, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 
 from . import causes
 from . import config as config_mod
@@ -682,7 +682,7 @@ def _drop_ways_to(steps: list[Any], gone: set[str]) -> list[tuple[Any, str]]:
             if len(kept) == len(ways) or not kept:
                 continue
             dropped += [(step.get("id"), sid) for w in ways if w not in kept for sid in sorted(set(w) & gone)]
-            step["requires"] = kept[0] if len(kept) == 1 else {ANY: kept}
+            step["requires"] = requirement_of(kept)
     return dropped
 
 
@@ -1124,6 +1124,24 @@ def requirement_ways(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, dict) and set(value) == {ANY} and isinstance(value[ANY], list):
         return [w for w in value[ANY] if isinstance(w, dict)]
     return [value] if isinstance(value, dict) else []
+
+
+def requirement_of(ways: list[dict[str, Any]]) -> dict[str, Any]:
+    """A `requires` written from its ways: the one form for a single way, `any` for several."""
+    return ways[0] if len(ways) == 1 else {ANY: ways}
+
+
+def rename_requirement(value: Any, to: Callable[[str], str]) -> Any:
+    """`value` with each step it names renamed by `to`, in its own form; not a requirement, as it is."""
+    ways = requirement_ways(value)
+    return requirement_of([{to(k): v for k, v in w.items()} for w in ways]) if ways else value
+
+
+def both_requirements(first: Any, then: Any) -> Any:
+    """A requirement met when `first` and `then` both are: each way of one with each way of the other."""
+    if not requirement_ways(first):
+        return then
+    return requirement_of([{**a, **b} for a in requirement_ways(first) for b in requirement_ways(then)])
 
 
 def requires_problems(value: Any, catalog: Catalog, earlier: list[str],
