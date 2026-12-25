@@ -1051,6 +1051,8 @@ class Cli(Project):
         code, out, _ = self.run_cli("block", "factory:verify", "--json")
         used = json.loads(out)["used_by"]  # the project's flows, then the factory's own
         self.assertEqual(used[:2], ["sample:verify", "doctor:gate"])
+        self.assertEqual(json.loads(out)["role"], "verify")  # its part in a flow, seen where the block is
+        self.assertIn("Role:      verify", self.run_cli("block", "factory:verify")[1])
         self.assertTrue({"support-sync:verify", "test-suite:run"} <= set(used))
         self.assertFalse([u for u in used if u.split(":")[0] in ("feature-delivery", "quality-fix", "quick-change")])
         self.assertEqual(self.run_cli("block", "factory:nope")[0], 1)

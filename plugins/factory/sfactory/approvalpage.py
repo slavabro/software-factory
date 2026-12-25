@@ -24,12 +24,7 @@ from typing import Callable
 
 from .ui import tokens
 
-SECTIONS = (  # (input, heading): in the order a person reads them before a merge
-    ("checks", "Checks on the commit you are asked about"),
-    ("looks", "Looks at its pages"),
-    ("evals", "Evals"),
-    ("review", "Review gate"),
-)
+CHECKS = ("checks", "Checks on the commit you are asked about")  # the merge brief's one input it cannot go without
 MISSING = "Not recorded by this run."
 _CODE = re.compile(r"`([^`]+)`")
 _LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
@@ -73,9 +68,10 @@ def _body(text: str) -> str:
     return "".join(out)
 
 
-def _pictures(looks_md: str, out: Path) -> str:
-    """The images the look step took, copied beside the page, each with what it shows."""
-    folder = Path(looks_md).parent
+def _pictures(kept: str, out: Path) -> str:
+    """The images a look step took, beside the record it kept (its looks.json), copied beside the page, each with what
+    it shows; "" for a record with none."""
+    folder = Path(kept).parent
     record = folder / "looks.json"
     try:
         shots = json.loads(record.read_text()).get("looks", []) if record.is_file() else []
@@ -111,23 +107,23 @@ def _page(title: str, finding: str, sections: list[tuple[str, str]], out: Path) 
     (out / "brief.html").write_text(page)
 
 
-def merge(given: Callable[[str], str], out: Path) -> str:
-    """The merge question's page from the step's inputs (`given(name)`: a file's path, or ""). The sentence is the
-    checks' own first line: what is asked is the merge of the commit they ran on. Returns the summary."""
+def merge(given: Callable[[str], str], out: Path, shown: list[tuple[str, str]]) -> str:
+    """The merge question's page from the step's inputs (`given(name)`: a file's path, or ""): the checks, then each
+    of `shown` (input, heading: what the step is given, in its order). The sentence is the checks' own first line:
+    what is asked is the merge of the commit they ran on. Returns the summary."""
     checks = _text(given, "checks")
     if not checks or not checks.strip():
         raise PageError("give the checks' record (input `checks`): the merge question is asked about the commit "
                         "they ran on")
     finding = checks.strip().splitlines()[0].strip()
     sections = []
-    for name, heading in SECTIONS:
-        text = checks if name == "checks" else _text(given, name)
-        body = _body(text) if text else f"<p>{MISSING}</p>"
-        if name == "looks" and text:
-            body += _pictures(given(name), out)
+    for name, heading in [CHECKS, *((n, h) for n, h in shown if n != CHECKS[0])]:
+        text = checks if name == CHECKS[0] else _text(given, name)
+        body = _body(text) + _pictures(given(name), out) if text else f"<p>{MISSING}</p>"
         sections.append((heading, body))
     _page("The merge", finding, sections, out)
-    return f"The merge question's page from the run's records: checks, looks, evals and the review gate ({finding})"
+    return (f"The merge question's page from the run's records: "
+            f"{', '.join([CHECKS[0], *(n for n, _ in shown if n != CHECKS[0])])} ({finding})")
 
 
 ANSWERED_AT_THE_ASK = "Approval"  # REVIEW.md's boxes for a person reading the file; at the ask, its buttons answer

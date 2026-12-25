@@ -1,6 +1,7 @@
 kind = "script"
+role = "report"
 name = "Show the merge"
-does = "Makes the merge question's page (brief.html) and its one sentence (finding.txt) from what the run recorded: the checks on the commit asked about (input `checks`), the looks at its pages with their pictures (`looks`), the evals (`evals`) and the review gate's block (`review`). Code, not an agent, so nothing after the review and CI changes the head a person approves; a record a step did not leave is said to be missing."
+does = "Makes the merge question's page (brief.html) and its one sentence (finding.txt) from what the run recorded: the checks on the commit asked about (input `checks`, its one required input), then each other input its step gives, in the step's order, under the name of the step that made it, with the pictures of a look record beside it. Code, not an agent, so nothing after the review and CI changes the head a person approves; a record a step did not leave is said to be missing."
 run = ["factory step merge-brief"]
 runs_in = ["session", "engine"]
 

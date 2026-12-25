@@ -229,7 +229,6 @@ def judging_skills(cfg: config_mod.Config) -> list[str]:
 
 # ---- the review gate's report: the data the factory reads, and the block it renders for people --------------------
 
-BAR_BLOCK = "factory:review-bar"  # the step that holds the gate's report to the bar
 REPORT = "review.json"  # what the review gate keeps (review-code, "The report"): each lens it chose and its findings
 SEVERITIES = ("blocking", "major", "minor")
 
