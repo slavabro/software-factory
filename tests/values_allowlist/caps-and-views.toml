@@ -38,7 +38,6 @@ entries = [
   "plugins/factory/sfactory/ci/view.py | const WAIT_FLAGGED",
   "plugins/factory/sfactory/ci/view.py | const WAIT_SAID",
   "plugins/factory/sfactory/delivery.py | compare 2000",
-  "plugins/factory/sfactory/delivery.py | const KEPT_SHOWN",
   "plugins/factory/sfactory/deploy/facts.py | const ROLLOUTS",
   "plugins/factory/sfactory/deploy/health.py | const LIMIT",
   "plugins/factory/sfactory/deploy/records.py | param limit=8",
