@@ -8,7 +8,6 @@ import json
 import os
 import plistlib
 import stat
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -377,24 +376,6 @@ class EngineInstallTest(unittest.TestCase):
                 engine.stop_desk()
                 folder = hostos.MANAGERS[platform].folder(self.tmp / "home")
                 self.assertFalse([p for p in folder.glob(f"{engine.DESK_LABEL}.*")])
-
-    def test_no_writer_adds_a_key_an_installed_build_does_not_know(self):
-        """Old builds run on while their runs drain and each reads engine.toml, refusing a key it doesn't know: the one
-        writer adds a key only once every installed build knows it, read from each build's own settings module."""
-        for build, keys in (("b1", '"repos", "feeds"'), ("b2", '"repos", "feeds", "readings"')):
-            folder = engine.BUILDS / build / "engine" / "engine"
-            folder.mkdir(parents=True)
-            (folder / "settings.py").write_text(f"KEYS = {{\n    {keys},\n}}\n")
-        engine.SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-        engine.SETTINGS.write_text('repos = ["~/a"]\n')
-        with self.assertRaises(engine.SettingsRefused) as said:
-            engine.edit_settings(lambda d: d.setdefault("readings", {}).update({"github.ci": {"fresh_seconds": 60}}))
-        self.assertIn("b1", str(said.exception))
-        self.assertEqual(engine.SETTINGS.read_text(), 'repos = ["~/a"]\n')  # nothing written
-        engine.edit_settings(lambda d: d.setdefault("feeds", {}).update({"machine/delivery": {"pull_seconds": 5}}))
-        shutil.rmtree(engine.BUILDS / "b1")  # retired: every build left knows it
-        engine.edit_settings(lambda d: d.setdefault("readings", {}).update({"github.ci": {"fresh_seconds": 60}}))
-        self.assertIn("readings", engine.settings())
 
     def test_the_desk_is_never_taken_for_a_worker(self):
         calls = self.services("darwin")

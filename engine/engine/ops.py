@@ -301,10 +301,7 @@ def set_reading(settings: EngineSettings, kind: str, fresh_seconds: int, who: Wh
 
     def change(data: dict[str, Any]) -> None:
         data.setdefault("readings", {}).setdefault(kind, {})["fresh_seconds"] = fresh_seconds
-    try:
-        before, after = install.edit_settings(change)
-    except install.SettingsRefused as e:
-        raise OpError(str(e)) from None
+    before, after = install.edit_settings(change)
     return log_action(settings, who, "reading-setting", kind, before.get("readings", {}).get(kind),
                       after["readings"][kind])
 

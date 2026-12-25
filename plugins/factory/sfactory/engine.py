@@ -236,43 +236,14 @@ def _tables(name: str, table: dict) -> str:
     return out
 
 
-class SettingsRefused(ValueError):
-    """A change engine.toml can't take now: it would add a key an installed build doesn't know."""
-
-
-def build_keys(build: str) -> set[str] | None:
-    """The engine.toml keys an installed build knows: its own settings module's `KEYS`, read from its files (never
-    imported); None when it can't be read (a build from before KEYS was a literal)."""
-    import ast
-    try:
-        tree = ast.parse((BUILDS / build / "engine" / "engine" / "settings.py").read_text())
-    except (OSError, SyntaxError):
-        return None
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "KEYS" for t in node.targets):
-            try:
-                return {str(k) for k in ast.literal_eval(node.value)}
-            except ValueError:
-                return None
-    return None
-
-
 def edit_settings(change: Callable[[dict], None], path: Path | None = None) -> tuple[dict, dict]:
     """Apply `change` to engine.toml's values and write the result atomically, under a lock so two writers (the CLI,
-    the desk) never lose each other's change. Returns (before, after); an unchanged file is left alone. Old builds run
-    on while their runs drain, and each refuses a key it doesn't know: a key the file doesn't hold yet is added only
-    once every installed build knows it (`SettingsRefused` says which doesn't)."""
+    the desk) never lose each other's change. Returns (before, after); an unchanged file is left alone."""
     path = path or SETTINGS
     with locks.held(path.with_name(path.name + ".lock")):
         before = settings(path)
         after = tomllib.loads(dump_settings(before))  # a deep copy
         change(after)
-        if new := set(after) - set(before):
-            behind = [b for b in installed_builds() if not new <= (build_keys(b) or set())]
-            if behind:
-                raise SettingsRefused(f"{', '.join(sorted(new))}: build(s) {', '.join(behind)} still installed don't know "
-                                      "it; set it once they are retired (an upgrade retires a drained build: "
-                                      "`factory engine status` lists those kept)")
         if after != before:
             write_atomic(path, dump_settings(after))
     return before, after
