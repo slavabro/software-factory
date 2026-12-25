@@ -41,7 +41,7 @@ factory skillcheck . --strict            # lint the repo's skills, commands, sub
 factory sdlc templates                   # document templates: the factory's, overridden here, or the project's
 factory sdlc template show|override NAME [--pr]   # print one, or copy the factory's into <dir>/templates/
 factory sdlc sources                     # the sources a step can be given as an input
-factory sdlc init --steps a,b:opus,approve,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills, ending in open-pr
+factory sdlc init --steps a,b:opus,approve,factory:skillcheck,verify [--process ID] [--name N] [--pr]   # a flow from the repo's own skills and scripts, ending in open-pr
 factory step open-pr | publish-release | add-to-file | production-facts | settings-change   # the delivery Scripts, as a step runs them (below)
 factory sdlc diff BASE [HEAD] [--json] [--require settings]   # settings only, or what runs (exit 1 past --require)
 factory sdlc plan PROCESS [--json]       # the steps in the order they run, and how each runs (conversation, subagent, exec, ask)
@@ -60,7 +60,8 @@ factory sdlc run answer RUN STEP OUTCOME                  # a human step's answe
 is, `skill:<name>`: no block file restates it); with `--pr` it does that on a branch off the default branch and opens a PR. Steps are the
 repo's skills in order; `skill:model` gives a step its own context on that model; `approve` is a person's decision
 (changes go back to the first step) and `verify` the repo's `[verify]` commands (a failure goes back to the agent
-step before it). The Desk's **New flow…** is the same, with a preview before the PR.
+step before it); a script block is named by its ref (`factory:skillcheck`, `repo:<id>`), since what code can do is a
+script step, never an agent's (engineering rules §7). The Desk's **New flow…** is the same, with a preview before the PR.
 
 `diff` says what a change does to the SDLC (F-62). **settings**: only a step's `model`, `budget_minutes`,
 `description` or `stage`, a flow's `name` or `description`, a block's `name` or `does`; the flow runs the same commands
@@ -292,6 +293,10 @@ A block is one thing a step can do, of one of three kinds (D-31): **agent** (an 
 runs) or **human** (a person decides, shown as "You decide"). The one other kind is the factory's own `factory:flow`
 (`kind = "flow"`), whose step runs another flow's steps ("A step that runs a flow", below). Its file name is its id. A project's skill is a block as it is
 (`skill:<name>`); a project's own block file (`repo:<id>`) is for defaults of its own on top of a skill.
+An agent block is for judgment only (designing, writing code, review findings, prose that needs understanding);
+whatever code can decide or do from state and typed outputs is a script block or a step's before or after action
+(engineering rules §7), in every flow the factory ships and every flow made for a project. `check` warns when an agent
+step's instructions or skill tell it to run (an order: "Run `X`") a command its own before or after action already runs.
 
 ```toml
 kind = "agent"                   # agent | script | human (`flow` is factory:flow's alone)

@@ -125,7 +125,9 @@ Mandatory sections, in this order:
    the files hold the project's rules and which a change in flight also changes; the build may change exactly the
    rules files listed here, and no other.
 4. **Technical Design.** Architecture, data flow, components; a diagram for a complex flow; decisions as a table
-   `Decision | Choice | Rationale`; for a refactor, before and after with exact import paths.
+   `Decision | Choice | Rationale`; for a refactor, before and after with exact import paths. A design that adds or
+   changes a flow, a block or a skill an agent step runs names each agent step's judgment; what code can decide or do
+   from state and typed outputs is a script step or a before or after action (engineering rules §7).
 5. **Code Examples**, inside Technical Design. These are specifications the build agent uses as written: each block
    starts with its target file path in a comment; code is complete (no `...`, no pseudocode, no "similar to above"),
    with imports; a new file is shown in full; a change shows the whole function or class with enough around it to
@@ -153,7 +155,7 @@ project's `[look]`, docs/factory-toml.md#look), and cite the id in the criterion
 sideways scroll at phone width and reads in both themes (look:backlog)`. Only a criterion cites a look: `look:ID` written
 anywhere else cites nothing. Never write "checked by hand" or "a manual
 step of the build": no step can do it.
-Run `factory look --check DESIGN` before you finish: it validates the block and its message is the contract. A look's page must be one the look server serves (docs/factory-toml.md#look); the plan step checks it before the build. A design
+The step's after action validates the block (`factory look --check`) and hands you its message, which is the contract. A look's page must be one the look server serves (docs/factory-toml.md#look); the plan step checks it before the build. A design
 with no page to look at has no `## Looks` section. The design step's check refuses one whose `## Scope` files are page
 code (the paths the project's designer lens covers, where `[look] serve` is set) and that declares no look.
 

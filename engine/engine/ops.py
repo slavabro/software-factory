@@ -1896,13 +1896,23 @@ def flow_skills(settings: EngineSettings, project_id: str) -> dict[str, str]:
     return found
 
 
+def flow_scripts(settings: EngineSettings, project_id: str) -> dict[str, str]:
+    """The script blocks a new flow can use on the repo's default branch (ref -> what it does): what code can do is a
+    script step, never an agent's (engineering rules §7)."""
+    root, cfg = _sdlc_repo(settings, project_id)
+    with factory_flow.at_ref(root, f"origin/{cfg.default_branch}") as project:
+        found: dict[str, str] = factory_flow.script_blocks(project)
+    return found
+
+
 def preview_flow(settings: EngineSettings, project_id: str, process: str, name: str,
                  steps: str) -> dict[str, Any]:
     """The process a step list would make, before anything is written."""
     try:
         parsed = factory_flow.parse_steps(steps)
         built: dict[str, Any] = factory_flow.build_process(process, name, parsed, flow_skills(settings, project_id),
-                                                           list(factory_sdlc.load_catalog().models))
+                                                           list(factory_sdlc.load_catalog().models),
+                                                           flow_scripts(settings, project_id))
     except factory_flow.FlowError as e:
         raise OpError(str(e)) from e
     if process in schedules.read_committed(_sdlc_repo(settings, project_id)[0]).processes:

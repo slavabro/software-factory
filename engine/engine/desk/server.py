@@ -735,10 +735,11 @@ class Desk:
             project_id = args.get("project", "")
             try:
                 skills = ops.flow_skills(settings, project_id)
+                scripts = ops.flow_scripts(settings, project_id)
             except ops.OpError as e:
                 return Response(404, pages.error_page(settings, "Add a flow", str(e), "/projects"))
             values: dict[str, str] = {k: args[k] for k in ("process", "name", "steps") if k in args}
-            return Response(200, pages.setup_page(settings, project_id, skills, form, values))
+            return Response(200, pages.setup_page(settings, project_id, skills, scripts, form, values))
         if path == "/add-step":
             try:
                 view = self.flow(settings, args.get("project", ""), args.get("process", ""))

@@ -1593,6 +1593,12 @@ class FlowDeskTest(unittest.TestCase, Isolated, Served):
         self.assertEqual(status, 200, body)
         self.assertIn('<code>write-plan</code></td><td data-label="What it does">Does write-plan.</td>', body)
         self.assertIn("<code>approve</code>", body)
+        self.assertIn("<code>factory:skillcheck</code>", body)  # what code can do is a script step (rules §7)
+        status, _, body = self.get("/confirm?" + urlencode({"action": "sdlc-init", "project": "local/demo",
+                                                           "process": "tidy", "name": "T",
+                                                           "steps": "write-plan, factory:skillcheck"}))
+        self.assertEqual(status, 200, body)
+        self.assertIn("Script: code runs factory:skillcheck", body)
         # a step that is no skill of the repo, and a flow that exists, are refused on the preview
         for steps, process in (("write-plan,nope", "quick"), ("write-plan", "feature")):
             status, _, _ = self.get("/confirm?" + urlencode({"action": "sdlc-init", "project": "local/demo", "process": process,

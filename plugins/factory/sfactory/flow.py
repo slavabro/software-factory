@@ -2827,11 +2827,15 @@ def skills_at(root: Path, ref: str, skills_dirs: list[str]) -> dict[str, str]:
 
 
 def parse_steps(spec: str) -> list[tuple[str, str]]:
-    """`design-task, review-design:opus, approve, implement-feature:opus, verify` -> [(item, model or "")]. A
-    `:model` gives the step its own context on that model; without one it runs in the conversation."""
+    """`design-task, review-design:opus, approve, factory:skillcheck, verify` -> [(item, model or "")]. A `:model`
+    gives the step its own context on that model; without one it runs in the conversation. A script block is named
+    by its ref (`factory:<id>`, `repo:<id>`)."""
     out = []
     for raw in spec.replace("\n", ",").split(","):
         item, _, model = raw.strip().partition(":")
+        if item in ("factory", "repo") and model:
+            name, _, model = model.partition(":")
+            item = f"{item}:{name}"
         if item:
             out.append((item.strip(), model.strip()))
     if not out:
@@ -2839,10 +2843,19 @@ def parse_steps(spec: str) -> list[tuple[str, str]]:
     return out
 
 
+def script_blocks(project: sdlc.Project) -> dict[str, str]:
+    """The script blocks a new flow can use (ref -> what it does): the factory's and the repo's own that run in a
+    session, where a flow `init` builds runs. A step code can do is one of these, never an agent (engineering rules
+    §7)."""
+    return {ref: b.does for ref, b in sorted(project.blocks.items())
+            if b.kind == "script" and not ref.startswith("skill:") and "session" in b.runs_in}
+
+
 def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dict[str, str],
-                  models: list[str]) -> dict[str, Any]:
-    """The process a step list makes; each skill is a step as is (`skill:<name>`). Pure, so a page can show it before
-    anything is written; sdlc's writer validates it when it is written."""
+                  models: list[str], scripts: dict[str, str] | None = None) -> dict[str, Any]:
+    """The process a step list makes; each skill is a step as is (`skill:<name>`), each script block (`scripts`, from
+    `script_blocks`) a script step. Pure, so a page can show it before anything is written; sdlc's writer validates
+    it when it is written."""
     if not sdlc.ID.fullmatch(pid):
         raise FlowError(f"`{pid}`: a flow's id is lowercase letters, digits and dashes, e.g. feature-delivery")
     proc_steps: list[dict[str, Any]] = []
@@ -2861,13 +2874,20 @@ def build_process(pid: str, name: str, steps: list[tuple[str, str]], skills: dic
                 step["on_fail"] = {"back_to": agents[-1]}
         elif item == "open-pr":
             step = {"id": "open-pr", "block": "factory:open-pr"}
+        elif item.startswith(("factory:", "repo:")):
+            if item not in (scripts or {}):
+                raise FlowError(f"`{item}` is not a script block a flow here can run ({', '.join(scripts or {}) or 'none'})")
+            if model:
+                raise FlowError(f"`{item}` takes no model: code runs it")
+            step = {"id": item.partition(":")[2], "block": item}
         elif item in skills:
             step = {"id": item, "block": f"skill:{item}"}  # the skill itself: no block file
             if model:
                 step["model"] = model  # its own context, on that model
         else:
             known = ", ".join(sorted(skills)) or "none found"
-            raise FlowError(f"`{item}` is not a skill of this repo ({known}) nor approve, verify or open-pr")
+            raise FlowError(f"`{item}` is not a skill of this repo ({known}) nor approve, verify, open-pr or a script "
+                            "block (factory:<id>, repo:<id>)")
         if step["id"] in {s["id"] for s in proc_steps}:
             raise FlowError(f"`{item}` is in the list twice")
         if model and item in SPECIAL_STEPS:
@@ -2887,7 +2907,8 @@ def init_flow(root: Path, pid: str, name: str, steps: list[tuple[str, str]]) -> 
     project = sdlc.load(cfg)
     if pid in project.processes and pid not in project.factory_flows:  # one the factory ships may be written over by the project's own
         raise FlowError(f"a flow `{pid}` already exists in {project.dir / 'processes'}")
-    process = build_process(pid, name, steps, skills_in(root, cfg.sdlc.skills_dirs), project.catalog.models)
+    process = build_process(pid, name, steps, skills_in(root, cfg.sdlc.skills_dirs), project.catalog.models,
+                            script_blocks(project))
     written = []
     toml = root / config_mod.CONFIG_NAME
     if not toml.is_file():
