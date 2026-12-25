@@ -28,6 +28,11 @@ from sfactory.look.providers import memory  # noqa: E402
 PYTHON = sys.executable
 SERVE = f'echo "$$ $PORT $FACTORY_LOOK" > app.pid; exec "{PYTHON}" -m http.server "$PORT" --bind 127.0.0.1'
 PANEL = frozenset({".panel"})
+LOAD_SECONDS = 7  # the memory driver's bound on a page's load (no test here lets a load run out)
+
+
+def browser(pages: dict[str, memory.Page], broken: bool = False) -> memory.MemoryDriver:
+    return memory.MemoryDriver(pages, load_seconds=LOAD_SECONDS, broken=broken)
 
 
 def cfg_for(root: Path, look: str) -> config.Config:
@@ -94,7 +99,7 @@ class EvidenceTest(Base):
 
     def test_take_then_write_keeps_the_images_the_facts_and_the_commit(self):
         cfg = cfg_for(self.root, f"serve = '{SERVE}'")
-        driver = memory.MemoryDriver({"/": memory.Page(selectors=PANEL, min_width=1000, height=7200)})
+        driver = browser({"/": memory.Page(selectors=PANEL, min_width=1000, height=7200)})
         records = run.take(cfg, self.looks(), self.out, lambda c: driver)
         self.assertTrue(driver.closed)
         self.assertEqual(len(records), 5)
@@ -117,7 +122,7 @@ class EvidenceTest(Base):
 
     def test_the_driver_is_closed_when_a_shot_raises(self):
         cfg = cfg_for(self.root, f"serve = '{SERVE}'")
-        driver = memory.MemoryDriver({}, broken=True)
+        driver = browser({}, broken=True)
         with self.assertRaises(Exception):
             run.take(cfg, self.looks(), self.out, lambda c: driver)
         self.assertTrue(driver.closed)
@@ -167,13 +172,13 @@ class CliTest(Base):
         self.assertEqual(self.result, {"summary": "No looks declared"})
 
     def test_every_look_ok_passes(self):
-        code, said, _ = self.main([self.design(self.BLOCK)], driver=memory.MemoryDriver({"/": memory.Page()}))
+        code, said, _ = self.main([self.design(self.BLOCK)], driver=browser({"/": memory.Page()}))
         self.assertEqual(code, 0, said)
         self.assertIn("2 of 2 looks taken", said)
 
     def test_a_page_that_draws_passes_whatever_it_looks_like(self):
         page = memory.Page(emulates=False, min_width=2000, errors=("TypeError: x is undefined", "404 /favicon.ico"))
-        code, said, _ = self.main([self.design(self.BLOCK)], driver=memory.MemoryDriver({"/": page}))
+        code, said, _ = self.main([self.design(self.BLOCK)], driver=browser({"/": page}))
         self.assertEqual(code, 0, said)
         text = (self.out / "looks.md").read_text()
         self.assertIn("colour scheme applied: no", text)
@@ -183,7 +188,7 @@ class CliTest(Base):
         self.assertEqual(facts["messages"], ["TypeError: x is undefined", "404 /favicon.ico"])
 
     def test_a_page_that_does_not_draw_is_exit_1_with_looks_md(self):
-        code, said, _ = self.main([self.design(self.BLOCK)], driver=memory.MemoryDriver({"/": memory.Page(status=500)}))
+        code, said, _ = self.main([self.design(self.BLOCK)], driver=browser({"/": memory.Page(status=500)}))
         self.assertEqual(code, 1)
         self.assertIn("failed: home", said)
         self.assertIn("FAILED: the page answered 500", (self.out / "looks.md").read_text())
@@ -270,7 +275,7 @@ class CliTest(Base):
         self.assertFalse((self.out / "looks.md").exists())
 
     def test_a_browser_failing_midway_is_not_looked(self):
-        code, _, err = self.main([self.design(self.BLOCK)], driver=memory.MemoryDriver({}, broken=True))
+        code, _, err = self.main([self.design(self.BLOCK)], driver=browser({}, broken=True))
         self.assertEqual(code, 75)
         self.assertIn("stopped answering", err)
         self.assertFalse((self.out / "looks.md").exists())

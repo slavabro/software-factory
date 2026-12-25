@@ -9,7 +9,6 @@ from pathlib import Path
 from ..port import (MAX_HEIGHT, UNMEASURED, DriverError, Shot, answered, kept_errors, landing_fault, never_appeared,
                     not_loaded, shot_for)
 from ..spec import Look
-from .chrome import LOAD_SECONDS  # the bound of the browser it stands in for
 
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
                     "1f15c4890000000d49444154789c6360000002000001e221bc330000000049454e44ae426082")  # a 1x1 image
@@ -29,8 +28,9 @@ class Page:
 
 
 class MemoryDriver:
-    def __init__(self, pages: dict[str, Page], broken: bool = False):
-        self.pages, self.broken, self.closed = pages, broken, False
+    def __init__(self, pages: dict[str, Page], *, load_seconds: float, broken: bool = False):
+        """`load_seconds` is the bound of the browser it stands in for, the test's to give (the port's `Driver`)."""
+        self.pages, self.load_seconds, self.broken, self.closed = pages, load_seconds, broken, False
 
     def shoot(self, base: str, look: Look, width: int, scheme: str, dest: Path) -> Shot:
         if self.broken:
@@ -38,7 +38,7 @@ class MemoryDriver:
         shot = shot_for(look, width, scheme, dest)
         page = self.pages.get(look.page, Page(status=404))
         if not page.loads:
-            shot.why = not_loaded(LOAD_SECONDS)
+            shot.why = not_loaded(self.load_seconds)
             return shot
         shot.status = page.status
         if page.status >= 400:  # (the memory driver always has a response)

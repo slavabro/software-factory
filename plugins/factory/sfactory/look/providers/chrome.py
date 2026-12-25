@@ -24,6 +24,8 @@ MEASURE = ("({w: document.documentElement.scrollWidth, c: document.documentEleme
 
 
 class ChromeDriver:
+    load_seconds = LOAD_SECONDS
+
     def __init__(self, cdp: cdp_mod.Cdp, process: browser_mod.Browser | None = None,
                  sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic):
         self.cdp, self.process, self.sleep, self.clock = cdp, process, sleep, clock
@@ -45,8 +47,8 @@ class ChromeDriver:
         cdp.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-color-scheme", "value": scheme}]})
         cdp.forget()
         loader = cdp.call("Page.navigate", {"url": base + look.page}).get("loaderId")
-        if cdp.event("Page.loadEventFired", LOAD_SECONDS) is None:
-            shot.why = not_loaded(LOAD_SECONDS)
+        if cdp.event("Page.loadEventFired", self.load_seconds) is None:
+            shot.why = not_loaded(self.load_seconds)
             return shot
         # the page's own response, not a frame's inside it (an iframe's document is a Document too, on its own loader)
         documents = [e for e in cdp.seen("Network.responseReceived")

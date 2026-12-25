@@ -11,6 +11,8 @@ scheme, and keep the image and the facts. The rules every adapter keeps are prov
   console errors are facts on the Shot: `errors` counts them, and `messages` keeps what the first ERRORS_KEPT said,
   each on one line and cut at ERROR_CHARS (`kept_errors`), so the person can judge them.
 - An image is at most MAX_HEIGHT tall: a taller page is cut there, and `height` and `cut_at` say so.
+- `load_seconds` is the driver's own bound on a page's load: a load that takes longer fails with
+  `not_loaded(driver.load_seconds)`.
 - `DriverError` is raised only when the browser itself fails, so the look could not be taken at all (the step's
   "not looked")."""
 
@@ -98,5 +100,7 @@ def landing_fault(landed: str | None, look: Look) -> str:
 
 
 class Driver(Protocol):
+    load_seconds: float  # how long a page may take to fire its load event, the driver's own bound
+
     def shoot(self, base: str, look: Look, width: int, scheme: str, dest: Path) -> Shot: ...
     def close(self) -> None: ...

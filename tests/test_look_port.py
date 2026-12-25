@@ -25,6 +25,7 @@ from sfactory.look.spec import Look  # noqa: E402
 
 BASE = "http://127.0.0.1:8000"
 LOOK = Look("home", "/", (390,), ("dark",), ".panel", 0)
+MEMORY_LOAD_SECONDS = 7  # the memory driver's bound: not Chrome's, so a sentence that borrows Chrome's fails
 SCENARIOS = ("ok", "status_404", "no_response", "no_load", "selector_missing", "scheme_not_applied", "unmeasurable",
              "overflow_and_errors", "tall", "browser_closes", "elsewhere", "query_kept", "no_address")
 
@@ -41,7 +42,7 @@ class Conformance:
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def shoot(self, scenario: str) -> tuple[port.Shot, Path]:
-        driver = self.make(scenario)
+        self.driver = driver = self.make(scenario)
         if driver is None:
             self.skipTest(f"{type(self).__name__} cannot express {scenario}")
         dest = self.tmp / "home-390-dark.png"
@@ -78,8 +79,11 @@ class Conformance:
     def test_no_response_fails(self):
         self.assertIsNone(self.assert_failed("no_response", port.NO_RESPONSE).status)
 
-    def test_a_load_that_never_finishes_fails(self):
-        self.assert_failed("no_load", port.not_loaded(chrome.LOAD_SECONDS))
+    def test_a_load_that_never_finishes_fails_within_the_drivers_own_bound(self):
+        shot, dest = self.shoot("no_load")
+        self.assertFalse(shot.ok)
+        self.assertEqual(shot.why, port.not_loaded(self.driver.load_seconds))
+        self.assertFalse(dest.exists())
 
     def test_a_page_that_lands_on_another_path_fails(self):
         shot = self.assert_failed("elsewhere", port.landing_fault("/login", LOOK))  # a redirect: not the look's page
@@ -165,16 +169,18 @@ class MemoryDriverTest(Conformance, unittest.TestCase):
     def make(self, scenario):
         if scenario == "no_response":
             return None
-        return memory.MemoryDriver({"/": MEMORY_PAGES.get(scenario, memory.Page())}, broken=scenario == "browser_closes")
+        return memory.MemoryDriver({"/": MEMORY_PAGES.get(scenario, memory.Page())}, load_seconds=MEMORY_LOAD_SECONDS,
+                                   broken=scenario == "browser_closes")
 
     def test_a_page_it_does_not_know_answers_404(self):
-        shot = memory.MemoryDriver({}).shoot(BASE, LOOK, 390, "dark", self.tmp / "x.png")
+        driver = memory.MemoryDriver({}, load_seconds=MEMORY_LOAD_SECONDS)
+        shot = driver.shoot(BASE, LOOK, 390, "dark", self.tmp / "x.png")
         self.assertEqual((shot.ok, shot.status), (False, 404))
 
     def test_a_look_with_the_default_widths_is_shot_at_desk_and_phone_width(self):
         looks, problems = spec.read('## Looks\n\n```toml\n[[look]]\nid = "home"\npage = "/"\n```\n', LookSettings())
         self.assertEqual(problems, [])
-        driver = memory.MemoryDriver({"/": memory.Page()})
+        driver = memory.MemoryDriver({"/": memory.Page()}, load_seconds=MEMORY_LOAD_SECONDS)
         shots = [driver.shoot(BASE, look, width, scheme, self.tmp / f"{look.id}-{width}-{scheme}.png")
                  for look in looks for width in look.widths for scheme in look.schemes]
         self.assertTrue(all(s.ok for s in shots), [s.why for s in shots])
