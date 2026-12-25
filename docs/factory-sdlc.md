@@ -572,6 +572,20 @@ step waited for an answer is the person's, not the machine's: it is kept in the 
 step) and the ruler counts it so; a question still waiting is counted to the window's end, and one never answered
 before its step ended (a stop) is kept up to that end.
 
+**Time lost, by class.** The ruler splits each task's machine time into value and time lost
+(`flowstats.lost`), decided by code from the run log, the outputs record and the cause record, never by an agent.
+Each attempt is given the first class that holds, so the classes add up: **failed** (it ended failed, interrupted or
+stopped, by its class); **route** (a wrong route: an attempt failed or was sent back, the run went to another step,
+and that step left the tree as it found it, or the sender then failed with the same cause; the round up to the
+sender's next try); **noop** (the step said `idle`, or an agent attempt left the tree as it was and kept nothing new);
+**repeated** (a step the task ran before, named by the sender of the round it ran in, with its cause). A person's time
+is never lost. `Elapsed.repeated`, which the `repeated_percent` limit reads, still counts every repeated attempt.
+Left out, since the record can't decide them without guessing: a wait whose event was already true when it began
+(a wait's start and its event's time are not kept), a factory defect that a check reported as the change's, and an
+agent's report rewritten in other words with nothing new. `factory sdlc ruler` prints the finding per flow and per
+task ("6 min of 41 min lost: 3 min 53 s to a round sent back by bar (cause: …), 30 s no-op at docs"); its `--json`,
+the engine's `/projects/{project}/ruler` and `/projects/{project}/limits` carry `lost`, `lost_parts` and `value`.
+
 **A revise step `resume`s the step that wrote the work.** `"resume": "design"` on an agent step (`side: true`, with an
 `exits.ok` saying where the run goes on) makes it that step again: it takes the resumed step's `model`,
 `inputs`, `makes`, `before` and `after` unless it sets its own, its instructions come after the

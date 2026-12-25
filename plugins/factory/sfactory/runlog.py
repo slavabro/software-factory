@@ -38,7 +38,7 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -456,6 +456,32 @@ def find(project: str = "", *, since: dt.datetime | str | None = None, open_only
         con.close()
 
 
+def latest_subjects(project: str, processes: Sequence[str], target: str, before: dt.datetime | str,
+                    count: int) -> list[tuple[str, str]]:
+    """The last `count` subjects on `target` that runs of these processes started on before `before`, by when the
+    first of them started: (subject, that start), oldest first, the later name last on the same start. A refused
+    start (skipped) and a run on no subject are not counted. Read newest first through the indexes (runs_recent for
+    the order, runs_subject to tell a subject's first run), stopping at the `count`-th: the work grows with the
+    runs since the window began, never with the log's history."""
+    if not processes or count <= 0:
+        return []
+    when = dt.datetime.fromisoformat(before) if isinstance(before, str) else before
+    marks = ", ".join("?" * len(processes))
+    sql = (f"SELECT DISTINCT subject, started FROM runs r WHERE project=? AND target=? AND subject != '' "
+           f"AND process IN ({marks}) AND result IS NOT 'skipped' AND started < ? AND NOT EXISTS ("
+           f"SELECT 1 FROM runs e WHERE e.project=r.project AND e.target=r.target AND e.subject=r.subject "
+           f"AND e.process IN ({marks}) AND e.result IS NOT 'skipped' AND e.started < r.started) "
+           "ORDER BY started DESC, subject DESC LIMIT ?")
+    con = connect()
+    try:
+        rows = con.execute(sql, [project, target, *processes,
+                                 when.astimezone(dt.timezone.utc).isoformat(timespec="microseconds"),
+                                 *processes, count]).fetchall()
+    finally:
+        con.close()
+    return [(subject, started) for subject, started in reversed(rows)]
+
+
 def get(run_id: str) -> Run | None:
     con = connect()
     try:
@@ -799,6 +825,19 @@ def output_end(run_id: str, seq: int, **found: Any) -> None:
         con.close()
 
 
+def outputs_of(run_ids: Iterable[str]) -> dict[tuple[str, int], dict[str, Any]]:
+    """Every step attempt's outputs in these runs: (run id, step seq) → its row, as `outputs` gives it. One query
+    for the lot, whatever their number (the ids go in as one JSON value)."""
+    con = connect()
+    try:
+        rows = con.execute(f"SELECT run, {', '.join(OUTPUT_COLUMNS)} FROM outputs WHERE run IN "
+                           "(SELECT value FROM json_each(?))", (json.dumps(list(run_ids)),)).fetchall()
+    finally:
+        con.close()
+    return {(row[0], row[1]): {k: json.loads(v or "[]") if k in _JSON_COLUMNS else v
+                               for k, v in zip(OUTPUT_COLUMNS, row[1:])} for row in rows}
+
+
 def outputs(run_id: str) -> list[dict[str, Any]]:
     """Every step attempt's outputs in the run, in order."""
     con = connect()
@@ -1006,6 +1045,17 @@ def started_since(when: dt.datetime) -> list[Run]:
 
 def runs(project: str, process: str | None = None, since: dt.datetime | None = None) -> list[Run]:
     return find(project, since=since, **({"process": process} if process else {}))
+
+
+def reasons_of(run_ids: Iterable[str]) -> dict[tuple[str, int], str]:
+    """The words kept with each step attempt of these runs, as `reasons` gives them; one query for the lot."""
+    con = connect()
+    try:
+        return {(run, seq): note for run, seq, note in con.execute(
+            "SELECT run, seq, note FROM outputs WHERE note != '' AND run IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(run_ids)),)).fetchall()}
+    finally:
+        con.close()
 
 
 def reasons(project: str, since: dt.datetime | None = None) -> dict[tuple[str, int], str]:
