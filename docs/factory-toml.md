@@ -532,7 +532,7 @@ class in `sfactory/branches/hosts.py` and a name in `settings.HOSTS`.
 A design that changes what a person sees asks to be looked at in a `## Looks` block (`design-task`); the flow's
 `factory:look` step (docs/factory-sdlc.md) serves this checkout's own app, opens each page in a headless Chrome-family
 browser at each width and colour scheme, and keeps the images and the facts about them. Where `serve` is set, the
-design step's check refuses a design whose `## Scope` files are page code and that declares no look: page code is what
+design step's check refuses a design whose Files table lists page code and that declares no look: page code is what
 the designer lens covers (its globs, and the project's `[[lens]] name = "designer"` `when_also`). `[look]` says once how
 the app starts and what a look takes when the design does not say:
 
