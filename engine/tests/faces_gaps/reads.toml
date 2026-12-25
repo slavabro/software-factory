@@ -5,7 +5,6 @@
 name = "Settings a face changes but no read shows"
 closes = "Each one added to the read that shows its group (the deploy source to the engine read, the delivery policy to the product's production read)"
 entries = [
-  ".factory.toml:deploy.release | read",
   "deploy-source.toml:from | read",
   "deploy-source.toml:path | read",
   "deploy-source.toml:url | read",

@@ -55,6 +55,7 @@ from engine import health as engine_health
 from engine import settings as settings_mod
 from engine.activities import flows as flow_acts
 from engine.desk import act_pages, assets, backlog_pages, ci_pages, flows_pages, inbox_pages, overview, pages, repos
+from engine.desk import settings_pages
 from engine.factory import board as factory_board
 from engine.factory import brief as factory_brief
 from engine.factory import report_page as factory_report_page
@@ -682,6 +683,17 @@ class Desk:
             notice = pages.setup_notice(args) if done == "sdlc-init" else notice
             return Response(200, pages.projects(settings, live, *self.repo_reads(live), form, notice,
                                                 only=args.get("project", ""), args=args))
+        if path == "/settings":
+            project = args.get("project", "")
+            if project not in {n for _, n in ops.ci_projects(settings)}:
+                return Response(404, pages.message_page(settings, "Not found", "That is not one of the engine's repos."))
+            project_read: dict[str, Any] | None = None
+            try:
+                project_read, error = ops.project_settings(settings, project), ""
+            except ops.OpError as e:
+                error = str(e)
+            return Response(200, settings_pages.settings_page(settings, project, project_read, error, form, done,
+                                                              args.get("pr", "")))
         if path in ("/flows", "/flows/one"):
             try:
                 catalogue, flows_read = self.catalogue(settings)
@@ -1058,6 +1070,16 @@ class Desk:
                                                       backlog_pages.settings_url(project_id)))
             return Response(200, backlog_pages.confirm_settings(settings, project_id, before, after, changes, fields,
                                                                  form))
+        if action == "settings-set":
+            fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
+            back = settings_pages.settings_url(fields.get("project", ""))
+            try:
+                shown = api.perform(api.ACTIONS[action], api.Ctx(settings, "desk",
+                                    lambda op: self.on_engine(settings, op), None, self.readings), fields, preview=True)
+            except api.Refused as e:
+                return Response(409, pages.error_page(settings, "Settings", str(e), back))
+            return Response(200, pages.confirm_preview(settings, api.ACTIONS[action].says, action, shown, fields,
+                                                       form, back))
         if action == "flow-projects":
             fields = {k: v for k, v in args.items() if k not in ("action", "form", "confirmed")}
             back = act_pages.default_back("", fields)
@@ -1213,6 +1235,8 @@ class Desk:
             return "/projects?" + urlencode({"done": "add-repo", "about": result.project}) + "#" + pages.anchor(result.project)
         if action == "remove-repo":
             return "/projects?" + urlencode({"done": "remove-repo", "entry": result.entry, "about": result.project})
+        if action == "settings-set":
+            return settings_pages.settings_url(project, {"done": "settings-set", "pr": result["url"]})
         if action == "ci-settings":
             return ci_pages.ci_url(project) + "&" + urlencode({"done": "ci-settings", "pr": result["url"]}) + "#settings"
         if action in ("ci-use", "ci-tick"):
