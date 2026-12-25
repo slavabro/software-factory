@@ -54,6 +54,13 @@ class Contract(unittest.TestCase):
         self.assertEqual(lenses.answer_problems({"findings": [], "looked_at": "the diff"}), [])
         self.assertIn("`findings` is a list", lenses.answer_problems({"findings": "none"})[0])
 
+    def test_a_report_a_skill_wrote_is_held_to_the_reports_shape(self):
+        self.assertEqual(lenses.report_shape(REPORTED), [])
+        said = lenses.report_shape({**REPORTED, "findings": [{"lenses": [], "severity": "high", "place": ""}]})
+        for part in ("`lenses` names", "`severity` is one of", "`place` says it", "`finding` says it"):
+            self.assertTrue(any(part in line for line in said), (part, said))
+        self.assertIn("`lenses` is a list", lenses.report_shape({"lenses": "code"})[0])
+
     def test_the_bar_splits_the_findings_and_always_holds_blocking(self):
         self.assertEqual(lenses.bar_of("major"), ("blocking", "major"))
         self.assertEqual(lenses.bar_of(""), ("blocking",))

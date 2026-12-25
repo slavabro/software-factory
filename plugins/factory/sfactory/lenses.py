@@ -285,6 +285,29 @@ def read_report(path: Path) -> tuple[dict[str, Any] | None, str]:
     return (found, "") if isinstance(found, dict) else (None, f"{path.name} is not an object")
 
 
+def report_shape(report: dict[str, Any]) -> list[str]:
+    """Why a review report a skill wrote is not of the report's shape, [] when it is: `lenses` a list of named
+    objects, and each finding naming its lenses, a severity, a place and what it found. Only the design review writes
+    its report itself; the gate's is built by code (`build_report`), and the design review's will be (then this goes)."""
+    found: list[str] = []
+    listed = report.get("lenses")
+    if not isinstance(listed, list) or not all(isinstance(e, dict) and isinstance(e.get("name"), str) for e in listed):
+        found.append("`lenses` is a list of objects, each with its `name`")
+    findings = report.get("findings", [])
+    if not isinstance(findings, list) or not all(isinstance(f, dict) for f in findings):
+        return [*found, "`findings` is a list of objects"]
+    for n, item in enumerate(findings, 1):
+        names = item.get("lenses")
+        if not (isinstance(names, list) and names and all(isinstance(x, str) for x in names)):
+            found.append(f"finding {n}: `lenses` names the lenses that raised it")
+        if item.get("severity") not in SEVERITIES:
+            found.append(f"finding {n}: `severity` is one of {', '.join(SEVERITIES)}")
+        for key in ("place", "finding"):
+            if not (isinstance(item.get(key), str) and item[key].strip()):
+                found.append(f"finding {n}: `{key}` says it")
+    return found
+
+
 def bar_of(words: str) -> tuple[str, ...]:
     """The severities a bar holds (`fix`, e.g. "blocking major"), in order; blocking always."""
     named = set(words.replace(",", " ").split())

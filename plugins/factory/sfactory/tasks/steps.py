@@ -261,7 +261,7 @@ REVIEW_KEPT = ("review.json", "flags.json")  # what the design review keeps: its
 
 
 def _review_kept(review: Path, flags: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The design review's findings and red flags, as it kept them: the gate's report shape (lenses.report_problems), each
+    """The design review's findings and red flags, as it kept them: the report's shape (lenses.report_shape), each
     finding saying whether it was `applied` to the design, and `flags.json` naming only the triage's red flags
     (dispatch.FLAGS), each with why. StepError says what is out of shape."""
     from .. import dispatch, lenses
@@ -270,7 +270,7 @@ def _review_kept(review: Path, flags: Path) -> tuple[list[dict[str, Any]], list[
     report, why = lenses.read_report(review)
     if report is None:
         raise StepError(why)
-    problems += lenses.report_problems(report, [])
+    problems += lenses.report_shape(report)
     findings = [f for f in report.get("findings", []) if isinstance(f, dict)]
     problems += [f"finding {n}: `applied` is true or false (was it applied to the design)"
                  for n, f in enumerate(findings, 1) if not isinstance(f.get("applied"), bool)]
