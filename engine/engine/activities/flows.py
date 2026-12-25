@@ -1047,7 +1047,8 @@ async def wake(client: Client, settings: EngineSettings, inp: EmitInput) -> list
     """Tell every open run whose script step waits for this event (runlog.waiting: its name, and data that holds the
     wait's match) that it came: its workflow reads the state again (the `event` signal). Of the projects `inp.repo`
     names, or of every repo. A signal that can't be sent raises, so whoever sent the event sends it again: a wait has
-    no time to make up for a lost one. Sent twice, it only makes the step read once more. Returns the runs told."""
+    no time to make up for a lost one. Sent twice, it only makes the step read once more. Each told run's waiting step
+    keeps the event's own time (a `runlog.WOKE` hook), so the wait's dead part is measured. Returns the runs told."""
     def waiting() -> list[Any]:
         projects = {name for _, name in repo_refs(settings, inp.repo)}
         return [r for r in runlog.open_runs() if r.workflow and r.project in projects
@@ -1061,6 +1062,8 @@ async def wake(client: Client, settings: EngineSettings, inp: EmitInput) -> list
             if e.status != RPCStatusCode.NOT_FOUND:  # its workflow is gone: a person stopped it, nothing waits
                 raise
             continue
+        if run.open_step is not None:  # the event's own time on the step that waited (runlog.WOKE)
+            await asyncio.to_thread(runlog.woke, run.id, run.open_step.seq, inp.event, inp.at)
         told.append(run.id)
     return told
 

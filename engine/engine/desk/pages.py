@@ -1938,6 +1938,15 @@ def run_picture(plan: ops.EntryPlan, steps: list[dict[str, Any]]) -> str:
     return str(ui.flowchart(flowgraph.nodes(plan.entries, plan.stages, plan.title_of), node_face, OUTCOME_WORDS))
 
 
+def hook_line(a: dict[str, Any], settings: EngineSettings) -> str:
+    """One row of what a step did around its work: a command and its exit, or the event its wait was for, when it
+    happened and how long after the engine heard it (runlog.WOKE)."""
+    if a["phase"] == runlog.WOKE:
+        return (f'<li>woke: <code>{e(a["name"])}</code> came {when(datetime.fromisoformat(a["ts"]), settings)} · '
+                f'heard {took(a["seconds"])} later</li>')
+    return f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'
+
+
 def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], actions_done: list[dict[str, Any]],
              plan: ops.EntryPlan | None = None, slept: ops.Slept | None = None) -> str:
     by_id = {x["id"]: x for x in view.plan}
@@ -1947,8 +1956,7 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
     rows: list[Any] = []
     for s in run["steps"]:
         entry = by_id.get(s["step"], {"id": s["step"], "name": s["step"], "kind": "agent"})
-        did = "".join(f'<li>{e(a["phase"])}: {e(a["name"])} · exit {e(a["code"])} · {took(a["seconds"])}</li>'
-                      for a in acts.get(int(s["seq"]), []))
+        did = "".join(hook_line(a, settings) for a in acts.get(int(s["seq"]), []))
         attempt = "" if s["attempt"] == 1 else f' <span class="note">(attempt {s["attempt"]})</span>'
         did_html = f'<ul class="plain">{did}</ul>' if did else ""
         rows.append([f'<a id="step-{e(s["seq"])}"></a>{e(s["seq"])}', f'<strong>{e(entry["name"])}</strong>{attempt}{did_html}', face(entry),
