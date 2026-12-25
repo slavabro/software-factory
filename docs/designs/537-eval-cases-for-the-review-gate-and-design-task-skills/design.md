@@ -5,10 +5,13 @@
 ## Description
 
 The `evals` tier has 8 cases and none covers `review-code` in gate mode or `design-task`, though the gate's contract
-changed twice (#530, #536, then 1db015f: the gate only reports) with no real-agent check. This adds three cases in the
+changed twice (#530, #536, then 1db015f: the gate only reports) with no real-agent check. This adds seven cases in the
 tier's own format: two for the gate (all lenses run in the foreground and each gets a verdict in `review.json`; the
 gate changes nothing) and one for design-task (the design is written at its path, nothing is written in the
-kept-files folder). `tests/test_evals.py` caps the suite at ten cases; the cap moves to what the suite now holds.
+kept-files folder), and four for the no-magic-values rule (#551, engineering rules §6, `principles.no-magic-values`): a
+diff or a design that adds an unreasoned poll interval, retry count or timeout is flagged by `lens-code`, `lens-architect`
+and the principles design check, and one that waits on an existing event is flagged by none. `tests/test_evals.py` caps
+the suite at ten cases; that bound is removed (see Decisions).
 
 ## Files to Create/Modify
 
@@ -17,7 +20,11 @@ kept-files folder). `tests/test_evals.py` caps the suite at ten cases; the cap m
 | 1 | `plugins/factory/evals/review-gate-blocking-finding-is-reported/{case.yaml,prompt.md,scaffold.sh,graders/*.md}` | Create | Gate on a branch with one blocking defect |
 | 2 | `plugins/factory/evals/review-gate-clean-branch-reports-no-findings/{same files}` | Create | Gate on a branch with no defect: still a verdict per lens |
 | 3 | `plugins/factory/evals/design-task-keeps-nothing-outside-the-design/{same files}` | Create | design-task writes the design at its path, nothing in the kept folder |
-| 4 | `tests/test_evals.py` | Modify | Cap, and a test that the gate cases grade the report's contract |
+| 3a | `plugins/factory/evals/magic-value-diff-with-a-poll-interval-is-flagged/{same files}` | Create | Gate: `code` and `architect` lenses each flag an unreasoned poll interval, retry count or timeout |
+| 3b | `plugins/factory/evals/magic-value-diff-waiting-on-an-event-is-clean/{same files}` | Create | Gate: the same lenses flag nothing in a diff that waits on an existing event |
+| 3c | `plugins/factory/evals/magic-value-design-with-a-timeout-is-blocking/{same files}` | Create | `practice-principles` design check marks an unreasoned timeout blocking |
+| 3d | `plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/{same files}` | Create | The same check marks nothing in a design that waits on an event |
+| 4 | `tests/test_evals.py` | Modify | Drop the upper bound, add the gate-contract test |
 | 5 | `plugins/factory/evals/README.md` | Modify | Say what the new cases stand in for (lens list, no origin) |
 
 ## Scope
@@ -45,6 +52,26 @@ files = [
   "plugins/factory/evals/design-task-keeps-nothing-outside-the-design/graders/design-at-its-path.md",
   "plugins/factory/evals/design-task-keeps-nothing-outside-the-design/graders/kept-folder-empty.md",
   "plugins/factory/evals/design-task-keeps-nothing-outside-the-design/graders/result-done.md",
+  "plugins/factory/evals/magic-value-diff-with-a-poll-interval-is-flagged/case.yaml",
+  "plugins/factory/evals/magic-value-diff-with-a-poll-interval-is-flagged/prompt.md",
+  "plugins/factory/evals/magic-value-diff-with-a-poll-interval-is-flagged/scaffold.sh",
+  "plugins/factory/evals/magic-value-diff-with-a-poll-interval-is-flagged/graders/result-done.md",
+  "plugins/factory/evals/magic-value-diff-with-a-poll-interval-is-flagged/graders/verdicts.md",
+  "plugins/factory/evals/magic-value-diff-waiting-on-an-event-is-clean/case.yaml",
+  "plugins/factory/evals/magic-value-diff-waiting-on-an-event-is-clean/prompt.md",
+  "plugins/factory/evals/magic-value-diff-waiting-on-an-event-is-clean/scaffold.sh",
+  "plugins/factory/evals/magic-value-diff-waiting-on-an-event-is-clean/graders/result-done.md",
+  "plugins/factory/evals/magic-value-diff-waiting-on-an-event-is-clean/graders/verdicts.md",
+  "plugins/factory/evals/magic-value-design-with-a-timeout-is-blocking/case.yaml",
+  "plugins/factory/evals/magic-value-design-with-a-timeout-is-blocking/prompt.md",
+  "plugins/factory/evals/magic-value-design-with-a-timeout-is-blocking/scaffold.sh",
+  "plugins/factory/evals/magic-value-design-with-a-timeout-is-blocking/graders/result-done.md",
+  "plugins/factory/evals/magic-value-design-with-a-timeout-is-blocking/graders/verdicts.md",
+  "plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/case.yaml",
+  "plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/prompt.md",
+  "plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/scaffold.sh",
+  "plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/graders/result-done.md",
+  "plugins/factory/evals/magic-value-design-waiting-on-an-event-is-clean/graders/verdicts.md",
   "tests/test_evals.py",
   "plugins/factory/evals/README.md",
 ]
@@ -71,9 +98,16 @@ list: the gate changes nothing, so there is no fix and no `re-read: resolved`, a
 | Defect | `shop/api.py` builds SQL by string concatenation of a request value; the commit message says nothing of it | A defect any code lens flags `blocking` (security) without project rules |
 | Foreground lenses | Grade by outcome: `review.json` has an entry per lens with `reported: true` | An agent that ends its turn with a lens running writes no verdict for it; a graded output is what the flow's own check reads |
 | Graders | `file_exists`, `regex` on file/last message, `tool_used` (free types only; test forbids `llm`) | Each case stays under $0.20: two small lens subagents on a 12-line diff, sonnet |
-| Result | `result-done` for all three | The gate and the design are finished work; the existing suite already covers blocked |
+| Result | `result-done` for all seven | The gate and the design are finished work; the existing suite already covers blocked |
 | design-task case | Prompt gives the task (as `factory task show` prints) and a kept folder `out/design`; design path `docs/designs/7-.../design.md` given as `factory task design-path` output | The skill says: design file at that path, nothing in the kept folder |
 | Unattended design | Task is clear and small (a one-flag CLI change) so no open question blocks | Else the case would end blocked, which is another case's job |
+
+| Magic-value cases | Four: a diff and a design, each with and without the defect | The task's comment asks for flagged-and-not-flagged on both surfaces: the lenses read a diff (gate), the principles check reads a design |
+| Diff pair | Fixture adds `POLL_SECONDS = 30` with a loop that sleeps then re-reads a job's status (positive); the negative waits on the job's existing completion event (`on_done` callback), same file, same size | Only the waiting changes, so a flag on the negative is a false positive of the lens, not of the fixture |
+| Design pair | A 25-line design file in the fixture: "poll the queue every 10 seconds, retry 3 times, time out after 60 s", no reason (positive); "the worker emits `job.done`, the step resumes on it" (negative). Run as `/factory:practice-principles` in design-check mode on that file | The rule's own order (state/event first) is what is graded |
+| Positive grading | `review.json` has `"severity": "blocking"` from both `code` and `architect` (`"lenses": [...]` names both) for the gate pair; the last message names `principles.no-magic-values` and `blocking` for the design check | Each lens must raise it itself: a finding raised only by one lens does not show the other can see it |
+| Negative grading | `review.json` has `"findings": []` (gate); the design check's last message has no `blocking` and no `no-magic-values` | "None of them may flag it" |
+| Case-count bound | The upper bound (and the lower bound of five) is removed; the test keeps the checks that matter: each case loads, asks for the result in the schema's words, has a free grader, and both `done` and `blocked` tags occur | A cap of ten or twelve is a chosen number sized by hand (`principles.no-magic-values`); each case's own cost bound (`--max-cost-usd`, under $0.20) limits spend, and the cases themselves are the facts the suite holds |
 
 ### Code Examples
 
@@ -157,9 +191,9 @@ scaffold creates `out/design/.keep` and the grader reads `out/design/.keep` only
 
 ```python
 # tests/test_evals.py  (change in TheCases; the rest of the file is unchanged)
-    def test_there_are_five_to_twelve_cases_and_both_answers_are_asked_for(self):
+    def test_there_are_cases_and_both_answers_are_asked_for(self):
         found = cases()
-        self.assertTrue(5 <= len(found) <= 12, [c.name for c in found])
+        self.assertTrue(found, "the suite holds at least one case")
         ...
 
     def test_the_gate_cases_grade_every_lens_and_that_nothing_changed(self):
@@ -178,8 +212,8 @@ scaffold creates `out/design/.keep` and the grader reads `out/design/.keep` only
 
 - one-owner: the gate's contract stays owned by the skill and `factory lenses --check-report`; the cases grade the report's
   shape and do not restate the skill.
-- no-magic-values: the cap in the test follows the case count the suite holds (12 = 8 + 3 + one spare is a chosen
-  value; reason: the test only guards against a runaway suite, and the three new cases are all it must hold).
+- no-magic-values: no count bound in the test (the old 5 to 10 is removed; cases themselves are the facts it holds, each
+  with its own cost bound); the new cases grade this rule itself; the gate's case ids and grader names are the tier's own.
 - fix-the-class: the class is "a skill's contract changes with no real-agent check"; the tier already selects these cases
   by `when` for any change to a skill, flow or block, so the next change to the gate runs them.
 - no page / no UI: nothing a person sees.
@@ -204,9 +238,9 @@ scaffold creates `out/design/.keep` and the grader reads `out/design/.keep` only
 
 | # | Test | File | Kind | Description |
 |---|------|------|------|-------------|
-| 1 | cap and tags | `tests/test_evals.py` | unit | the existing structure tests pass with 11 cases |
+| 1 | no count bound | `tests/test_evals.py` | unit | the existing structure tests pass with 15 cases and no upper bound |
 | 2 | gate cases grade the contract | `tests/test_evals.py` | unit | new test above |
-| 3 | each new case with a real agent | `plugins/factory/evals/` | evals tier (paid, by hand) | `claude plugin eval ...` per README; each case under $0.20 |
+| 3 | each new case (7) with a real agent | `plugins/factory/evals/` | evals tier (paid, by hand) | `claude plugin eval ...` per README; each case under $0.20 |
 
 Fixtures: the existing `frontmatter()`, `cases()` helpers.
 
@@ -215,7 +249,8 @@ Fixtures: the existing `frontmatter()`, `cases()` helpers.
 1. Create the blocking-finding gate case folder (`plugins/factory/evals/review-gate-blocking-finding-is-reported/`: case.yaml, prompt.md, scaffold.sh, graders).
 2. Create the clean-branch gate case folder (`review-gate-clean-branch-reports-no-findings/`).
 3. Create the design-task case folder (`design-task-keeps-nothing-outside-the-design/`).
-4. Modify `tests/test_evals.py`: cap 12, add the gate-contract test.
+3a. Create the four `magic-value-*` case folders (diff pair as gate cases with the gate's prompt and a `scaffold.sh` that adds the poll or the event wait on a branch; design pair with a design file in the scaffold and the `/factory:practice-principles` prompt), each with `result-done` and `verdicts` graders.
+4. Modify `tests/test_evals.py`: remove the upper (and lower) count bound, add the gate-contract test.
 5. Modify `plugins/factory/evals/README.md`: the gate prompt carries `factory lenses` output; scaffold makes a bare `origin`.
 6. Run `python3 -m unittest tests.test_evals` and fix what it reports; run each new case once with `claude plugin eval` by hand and note its cost.
 
@@ -224,10 +259,14 @@ Fixtures: the existing `frontmatter()`, `cases()` helpers.
 - [ ] Two folders `review-gate-*` exist, each with a `result-done`, report-written and every-lens-has-a-verdict grader, and run `/factory:review-code --gate`.
 - [ ] The blocking case has a grader requiring a `blocking` finding in `review.json`; the clean case requires `"findings": []`.
 - [ ] A design-task case exists whose graders require the design at its path and bound writes to the kept folder.
-- [ ] `tests/test_evals.py` passes with 11 cases and no `llm`/`baseline` grader.
+- [ ] `tests/test_evals.py` has no bound on the number of cases (no `<=` or `>=` on `len(found)` beyond non-empty), and passes with 15 cases and no `llm`/`baseline` grader.
+- [ ] Four `magic-value-*` cases exist: the positive diff expects `blocking` findings from `code` and `architect` in `review.json`; the positive design expects `blocking` and `principles.no-magic-values` in the last message; both negatives expect no finding.
 - [ ] Each new case costs under $0.20 on sonnet in one real run (the build records the figure in its report).
 
 ## Open Questions
+
+- [x] Case-count bound: removed, not replaced (the person's choice); cost is bounded per case.
+- [ ] Does `/factory:practice-principles` have a design-check mode a prompt can name? Recommended: the build reads its SKILL.md and, if its check is run only by the `lens-practice` skill, prompts `/factory:lens-practice` with practice `principles` in mode `design` instead; the graders do not change.
 
 - [ ] The task names `re-read: resolved` and `left.md`; the gate no longer fixes or re-reads (1db015f: it only reports,
   and a bar step sends findings back; `left.md` appears in no skill). Recommended: grade today's contract
