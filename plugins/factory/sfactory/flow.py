@@ -47,7 +47,6 @@ from .config import Config
 from .merge import queue as lane_queue
 
 TAIL_LINES = 20  # of an action's output, shown to whoever runs the step; never stored
-WHY_LINES = 25  # lines of a failed check's output kept: a checker's explanation is a paragraph, not a line
 
 
 class FlowError(ValueError):
@@ -326,7 +325,7 @@ def failure_text(results: list[dict[str, Any]], problem: str = "", declared: str
         return declared.strip()
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is not None:
-        return f"`{failed['name']}` failed ({causes.said(failed['code'])}):\n" + "\n".join(failed["tail"][-WHY_LINES:])
+        return f"`{failed['name']}` failed ({causes.said(failed['code'])}):\n" + "\n".join(failed["tail"])
     return problem
 
 
@@ -1342,8 +1341,6 @@ def head_moved(run: runlog.Run, row: runlog.StepRow) -> str:
             "rebases or resets; it leaves its changes in the worktree and the factory commits them")
 
 
-COMMIT_FILES = 8  # paths a step's commit message names; the rest are counted
-COMMIT_SUBJECT = 100  # characters of a step commit's subject line, at most
 UNREAD = targets.UNREAD
 
 
@@ -1356,12 +1353,10 @@ def commit_message(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, 
     cannot be read (a task not in the board's copy, a tracker that cannot be opened) is left out: the commit is never
     refused."""
     _, mention = targets.naming(project.cfg, run.target, run.subject)
-    subject = delivery.headline(project.cfg, run, entry["name"])
-    if len(subject) > COMMIT_SUBJECT:
-        subject = subject[:COMMIT_SUBJECT - 1].rstrip() + "…"
+    # git's convention: the subject is the message's first line, whole; what it changed is the body, every path
+    subject = " ".join(delivery.headline(project.cfg, run, entry["name"]).split())
     paths = [f["path"] for f in files]
-    changed = (f"Changed {outputs.tally_words(files)}: " + ", ".join(paths[:COMMIT_FILES])
-               + (f" and {len(paths) - COMMIT_FILES} more" if len(paths) > COMMIT_FILES else "") + ".") if paths else ""
+    changed = (f"Changed {outputs.tally_words(files)}: " + ", ".join(paths) + ".") if paths else ""
     origin = (f"{entry['name']}, in {run.process} run {run.id}, step {row.seq}" + (f" (attempt {row.attempt})" if row.attempt > 1 else "")
               + f": {'ok' if ok else 'failed'}.")
     return "\n\n".join(p for p in (subject, changed, origin, mention) if p)
@@ -1500,12 +1495,13 @@ def _actions(run: runlog.Run, seq: int, attempt: int, step: str, phase: str,
 
 
 def _why(results: list[dict[str, Any]]) -> str:
-    """Why the actions stopped: the blocking one that failed, its exit code and what it printed (the last WHY_LINES
-    lines, 1500 characters at most), so a person reads the reason without re-running the hook."""
+    """Why the actions stopped: the blocking one that failed, its exit code and the end of what it printed (its kept
+    tail, 1500 characters at most) with where the full output is, so a person reads the reason without re-running
+    the hook."""
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
-    said = "\n".join(failed["tail"][-WHY_LINES:]).strip()
+    said = "\n".join(failed["tail"]).strip()
     head = f"`{failed['name']}` failed ({causes.said(failed['code'])})"
     if failed.get("log"):
         head += f"\nFull output: {failed['log']}"
@@ -1707,7 +1703,7 @@ def check_feedback(results: list[dict[str, Any]]) -> str:
     failed = next((r for r in reversed(results) if r["code"] != 0 and r["blocking"]), None)
     if failed is None:
         return ""
-    shown = "\n".join(failed["tail"][-WHY_LINES:])
+    shown = "\n".join(failed["tail"])
     return (f"The check `{failed['name']}` ran after you said you were done and failed ({causes.said(failed['code'])}). "
             f"Its output:\n\n{shown}\n\nFix what it names, then say you are done; the check runs again.")
 
@@ -1953,7 +1949,6 @@ def outputs_text(run: runlog.Run) -> str:
     return "\n".join(lines)
 
 
-NOTE_LIMIT = 4000  # characters of a person's note with their answer
 
 
 def takes_note(entry: dict[str, Any]) -> bool:
@@ -2035,7 +2030,7 @@ def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
     if said := answer_refusal(asked_outcomes(run.id, step), False, outcome, person, note):
         raise FlowError(said)
     brief.path_for(run.id, step).unlink(missing_ok=True)
-    words = note.strip()[:NOTE_LIMIT] or outcome
+    words = note.strip() or outcome
     kept = agentsession.answer(run.id, step, words, who)
     if kept is None:
         raise FlowError(f"step `{step}` asks nothing: it is not waiting for an answer")
@@ -2045,7 +2040,7 @@ def _answer_asked(project: sdlc.Project, run: runlog.Run, step: str, outcome: st
         if kind == agentsession.OVER_BUDGET and outcome == CONTINUE:  # one more budget for the step in this run
             runlog.hook(run.id, row.seq, runlog.GRANTED, "a person gave it a fresh budget", "person", 0, 0.0)
     if kind == AGAIN:
-        return _answer_again(project, run, step, outcome, who, note.strip()[:NOTE_LIMIT])
+        return _answer_again(project, run, step, outcome, who, note.strip())
     if outcome == STOP:
         _end(project, run.id, step, "failed", f"it ran past its time budget, and {who or 'a person'} said stop",
              checked=True, cause=runlog.BUDGET)
@@ -2098,7 +2093,7 @@ def _keep_words(run_id: str, row: runlog.StepRow, step: str, note: str) -> None:
     """The person's words with their answer, kept with the step."""
     if note.strip():
         runlog.output_begin(run_id, row.seq, step, row.attempt, "")
-        runlog.output_end(run_id, row.seq, note=note.strip()[:NOTE_LIMIT])
+        runlog.output_end(run_id, row.seq, note=note.strip())
 
 
 # ---- spend per step ------------------------------------------------------------------------------------------------

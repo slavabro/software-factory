@@ -272,18 +272,19 @@ class RunTests(Base):
             self.assertEqual(flow.answer_prompt(run.id, "design"), "")  # nothing to give it yet
             with self.assertRaisesRegex(flow.FlowError, "your answer is its words"):
                 flow.answer(p, run.id, "design", "answered")
-            flow.answer(p, run.id, "design", "answered", who="cli", person=True, note="The orders table")
+            said = "The orders table" + ", and why" * 1_000  # a person's words are kept whole, however many
+            flow.answer(p, run.id, "design", "answered", who="cli", person=True, note=said)
             with self.assertRaisesRegex(flow.FlowError, "asks nothing"):
                 flow.answer(p, run.id, "design", "answered", who="cli", person=True, note="Another")
             self.assertIsNone(flow.waiting(p, runlog.get(run.id)))
             self.assertEqual(brief.waiting(), [])
-            self.assertIn("The person answered:\n\nThe orders table", flow.answer_prompt(run.id, "design"))
+            self.assertIn(f"The person answered:\n\n{said}", flow.answer_prompt(run.id, "design"))
             self.assertEqual(runlog.get(run.id).open_step.step, "design")  # the same step goes on
             flow.end(p, run.id, "design", "ok")
             self.assertEqual(flow.answer_prompt(run.id, "design"), "")
         [row] = [s for s in runlog.get(run.id).steps]
         self.assertEqual((row.step, row.attempt, row.result), ("design", 1, "ok"))
-        self.assertIn("asked “Which table is the source?”, answered “The orders table”", runlog.outputs(run.id)[0]["note"])
+        self.assertIn(f"asked “Which table is the source?”, answered “{said}”", runlog.outputs(run.id)[0]["note"])
 
     def test_a_step_past_its_budget_asks_continue_or_stop_and_the_wait_is_the_persons(self):
         run = runlog.start(SHOP, str(self.repo), "feature", target="task", subject="T-7", session="s9")
@@ -400,10 +401,10 @@ class RunTests(Base):
             self.assertEqual((nxt["step"]["id"], nxt["how"], nxt["outcomes"]), ("design", "ask", ["continue", "stop"]))
 
     def test_a_failed_checks_reason_keeps_its_output_bounded(self):
-        tail = [f"line {n}" for n in range(1, 41)]
+        tail = [f"line {n}" for n in range(1, flow.TAIL_LINES + 1)]  # what an action's record keeps of its output
         why = flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": tail}])
-        self.assertTrue(why.startswith("`gate` failed (exit 2):\nline 16\n"), why)  # the last 25 lines
-        self.assertTrue(why.endswith("line 40"))
+        self.assertTrue(why.startswith("`gate` failed (exit 2):\nline 1\n"), why)  # the kept tail, not cut again
+        self.assertTrue(why.endswith(f"line {flow.TAIL_LINES}"))
         long = flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": ["x" * 200] * 30}])
         self.assertEqual(len(long), len("`gate` failed (exit 2)") + 1500)  # its output at most 1500 characters
         self.assertEqual(flow._why([{"name": "gate", "code": 2, "blocking": True, "tail": []}]), "`gate` failed (exit 2)")
