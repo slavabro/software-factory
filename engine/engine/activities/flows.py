@@ -53,7 +53,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import discuss, factory
+from engine import behind, discuss, factory
 from engine import process, sleeps
 from engine.activities.repo import HEARTBEAT_EVERY, gone_on
 from engine import settings as settings_mod
@@ -171,6 +171,10 @@ class FlowActivities:
     @activity.defn(name="flow_start")
     async def flow_start(self, inp: FlowInput) -> FlowStart:
         loop = asyncio.get_running_loop()
+        me = activity.info().workflow_id or ""
+
+        def running(workflow_id: str) -> bool:
+            return asyncio.run_coroutine_threadsafe(behind.is_open(self.client, workflow_id), loop).result()
 
         def go() -> FlowStart:
             ref = inp.ref
@@ -178,14 +182,20 @@ class FlowActivities:
             subprocess.run(["git", "fetch", "--quiet", "origin", branch], cwd=ref.repo, capture_output=True, timeout=120)
             if not config.committed(Path(ref.repo), f"origin/{branch}"):
                 return FlowStart(ok=False, reason=f"not opted in: no .factory.toml on {branch}")
+            work = behind.flow_key(ref.project_id, ref.process, inp.target, inp.subject)
             try:
                 with merged(ref):
                     pass
             except Exception as e:  # noqa: BLE001 — a refused key, a flow field: the reader's own words
                 if install.newer_reads(Path(ref.repo), f"origin/{branch}"):
+                    # one waiter per piece of work (a coalesced flow's next start looks again, so it never waits)
+                    if not inp.coalesce and (waiter := behind.wait(self.settings, work, me, running)):
+                        return FlowStart(ok=False, reason=f"an earlier start of {ref.process} on this waits for the "
+                                         f"engine's build that reads the repo ({waiter}): this one joins it")
                     return FlowStart(ok=False, behind=True, reason="the repo is ahead of this engine build: "
                                      "it waits for the deploy that puts it right (" + str(e)[:200] + ")")
                 raise
+            behind.went_on(self.settings, work, me)  # the build reads it: no longer waits
             with merged(ref) as project:
                 if inp.coalesce and inp.trigger != "manual" and asyncio.run_coroutine_threadsafe(
                         switched_off(self.client, ref), loop).result():

@@ -108,8 +108,6 @@ WAIT = timedelta(minutes=8)  # a decision opens: its brief, with its one cheap a
 # workflow.execute_activity). A script step's commands have no time of their own: the activity takes the longest
 # duration there is (factory_runtime's MAX_DURATION_SECONDS) and is held alive by its heartbeats alone.
 UNTIL_IT_ENDS = timedelta(seconds=MAX_DURATION_SECONDS)
-BEHIND_RECHECK = timedelta(minutes=2)  # a start the engine's age refused asks again this often
-BEHIND_LIMIT = timedelta(hours=2)  # and gives up (skipped, saying why) after this long: the deploy did not come
 HOLD_RECHECK = timedelta(minutes=30)  # a run held for the spend switch reads it again this often, signal or not
 PLACE_RECHECK = timedelta(minutes=10)  # a run waiting for a run place reads again this often, signal or not
 
@@ -142,6 +140,7 @@ class FlowWorkflow:
         self.again = False  # the `again` signal came: a coalesced flow runs once more after this pass
         self.looks = 0  # how many times it came: a step that waits for an event reads again on each
         self.woken = False  # the `event` signal came: an event the run's script step waits for
+        self.build_current = False  # the `build_current` signal came: a new build is current (engine/behind.py)
 
     @workflow.signal(name="spend_on")
     def spend_switch_on(self) -> None:
@@ -152,6 +151,11 @@ class FlowWorkflow:
     def a_place_is_free(self) -> None:
         """A run gave its run place back: a run waiting for one reads again now."""
         self.place_free = True
+
+    @workflow.signal(name="build_current")
+    def a_new_build_is_current(self) -> None:
+        """The deploy made a new build current (engine/behind.py): a start that waits for one goes on as new on it."""
+        self.build_current = True
 
     @workflow.signal(name="event")
     def an_event_came(self) -> None:
@@ -202,14 +206,14 @@ class FlowWorkflow:
         if not inp.run_id:
             started = await self._state("flow_start", inp, FlowStart)
             assert isinstance(started, FlowStart)
-            waited = timedelta(0)
-            # the repo is ahead of this build: wait for the deploy, not fail (a coalesced flow's next start looks again)
-            while started.behind and not inp.coalesce and waited < BEHIND_LIMIT:
+            if started.behind and not inp.coalesce:  # a coalesced flow's next start looks again
+                # the repo is ahead of this build: its wait is recorded (engine/behind.py), and the deploy that makes a
+                # new build current tells it, unless the server says one already is. No time ends it; it holds nothing.
                 self.state = "waiting: the engine is catching up with this repo"
-                await workflow.sleep(BEHIND_RECHECK)
-                waited += BEHIND_RECHECK
-                started = await self._state("flow_start", inp, FlowStart)
-                assert isinstance(started, FlowStart)
+                if not workflow.info().is_target_worker_deployment_version_changed():
+                    await workflow.wait_condition(lambda: self.build_current)
+                workflow.continue_as_new(  # its first task goes to the current build, and is pinned there
+                    inp, initial_versioning_behavior=workflow.ContinueAsNewVersioningBehavior.AUTO_UPGRADE)
             self.again = False  # what asked until here is read by this pass; a refused start never repeats itself
             if not started.ok or started.paths is None:
                 return FlowResult(state="skipped", summary=started.reason)

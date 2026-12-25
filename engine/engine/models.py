@@ -185,7 +185,6 @@ class SignalInput(BaseModel):
     data: dict[str, str] = {}
     id: str
     at: str  # when it happened (ISO, UTC); fixed here, so a retry writes the same
-    until: str = ""  # (ISO, UTC) set by SupportSignal on its first turn: how long a repo ahead of the build is waited for
 
 
 class SweepInput(BaseModel):
