@@ -297,9 +297,13 @@ class ImagesLiveAsLongAsTheirRun(Base):
 
     PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
 
-    def staged(self, settings: EngineSettings, workflow: str = "flow/x/start-1") -> tuple[Path, str]:
-        """A folder of staged images (for the start of `workflow`), and what a run's data keeps of it."""
+    def staged(self, settings: EngineSettings, workflow: str = "flow/x/start-1",
+               pending: bool = False) -> tuple[Path, str]:
+        """A folder of staged images (for the start of `workflow`; its start over unless `pending`), and what a run's
+        data keeps of it."""
         kept = attachments.stage(settings, attachments.encode([("shot.png", "image/png", self.PNG)]), workflow)
+        if not pending:
+            attachments.settle(settings, {"images": kept}, ["images"])
         [image] = attachments.listed(kept)
         return Path(str(image["path"])).parent, kept
 
@@ -358,6 +362,26 @@ class ImagesLiveAsLongAsTheirRun(Base):
         self.assertEqual(attachments.sweep(settings, lambda workflow, staged: workflow == "flow/x/began"),
                          sorted([never.name, unmarked.name]))
         self.assertEqual((never.exists(), began.exists(), unmarked.exists()), (False, True, False))
+
+    def test_a_start_still_being_made_keeps_its_folder_whatever_temporal_says_until_it_is_settled(self):
+        settings = self.settings()
+        folder, kept = self.staged(settings, "flow/x/starting", pending=True)  # staged; start_flow not answered yet
+        asked = []
+
+        def never_made(workflow: str, staged: float) -> bool:
+            asked.append(workflow)
+            return False  # Temporal: no such workflow (not made yet looks the same as never made)
+
+        self.assertEqual(attachments.sweep(settings, never_made), [])
+        self.assertEqual((folder.exists(), asked), (True, []))
+        attachments.settle(settings, {"images": kept}, ["images"])  # the start's call ended
+        self.assertEqual(attachments.sweep(settings, never_made), [folder.name])
+        gone, _ = self.staged(settings, "flow/x/crashed", pending=True)  # its process died before settling
+        mark = json.loads((gone / attachments.START).read_text())
+        mark["pending"] = 2 ** 22 + 12345  # a pid no process holds
+        (gone / attachments.START).write_text(json.dumps(mark))
+        with mock.patch("os.kill", side_effect=ProcessLookupError):
+            self.assertEqual(attachments.sweep(settings, never_made), [gone.name])
 
     def test_a_run_is_found_by_its_temporal_run_id_not_by_a_workflow_id_a_later_run_reused(self):
         settings = self.settings()

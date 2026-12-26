@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import os
 import shutil
 import time
 import uuid
@@ -25,7 +26,8 @@ KIND = sdlc.IMAGES_KIND  # the catalog's input type (the SDLC's vocabulary owns 
 SIGNATURES = {  # each type the agent can read, and how a file of it begins
     "image/png": (b"\x89PNG\r\n\x1a\n",), "image/jpeg": (b"\xff\xd8\xff",), "image/gif": (b"GIF87a", b"GIF89a"),
     "image/webp": (b"RIFF",)}
-START = "start.json"  # in each folder: {"workflow", "staged"}: the start the files were written for
+START = "start.json"  # in each folder: {"workflow", "staged", "pending"}: the start the files were written for;
+# "pending" is the pid of the process still making that start (gone once `settle` says the start is over)
 EXTENSION = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 
 
@@ -85,7 +87,8 @@ def stage(settings: EngineSettings, value: str, workflow: str = "") -> str:
     images = read(value)
     folder = settings.state / "attachments" / uuid.uuid4().hex
     folder.mkdir(parents=True)
-    (folder / START).write_text(json.dumps({"workflow": workflow, "staged": time.time()}))
+    (folder / START).write_text(json.dumps({"workflow": workflow, "staged": time.time(),
+                                                   "pending": os.getpid()}))
     kept = []
     for n, (name, kind, raw) in enumerate(images, 1):
         path = folder / f"{n}{EXTENSION[kind]}"
@@ -128,12 +131,40 @@ def forget_unheld(settings: EngineSettings, data: Mapping[str, str], names: list
                 shutil.rmtree(folder, ignore_errors=True)
 
 
-def _start(folder: Path) -> tuple[str, float] | None:
-    """The (workflow, staged time) a folder was marked with; None when it has no readable mark."""
+def settle(settings: EngineSettings, data: Mapping[str, str], names: list[str]) -> None:
+    """Say the start the images were staged for is over (Temporal answered, or the call ended): from then on Temporal's
+    word on the workflow id decides whether the folder may still be needed. Until then `sweep` leaves it be."""
+    root = (settings.state / "attachments").resolve()
+    for name in names:
+        for image in listed(data.get(name, "")):
+            if (folder := _folder(image, root)) is None:
+                continue
+            try:
+                mark = json.loads((folder / START).read_text())
+                mark.pop("pending", None)
+                (folder / START).write_text(json.dumps(mark))
+            except (OSError, ValueError, AttributeError):
+                continue
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # exists, not ours to signal
+        return True
+    return True
+
+
+def _start(folder: Path) -> tuple[str, float, bool] | None:
+    """The (workflow, staged time, start still being made) a folder was marked with; None when it has no readable
+    mark. A start is being made while the process that staged it lives and has not settled it."""
     try:
         mark = json.loads((folder / START).read_text())
-        return str(mark["workflow"]), float(mark["staged"])
-    except (OSError, ValueError, KeyError, TypeError):
+        pending = mark.get("pending")
+        return str(mark["workflow"]), float(mark["staged"]), isinstance(pending, int) and _alive(pending)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
@@ -142,7 +173,8 @@ def sweep(settings: EngineSettings, may_begin: Callable[[str, float], bool]) -> 
     for a close that could not remove it). One no run holds is a start's: `may_begin(workflow, staged)` says whether
     that start (the workflow id, staged at that time) may still make a run (Temporal has an open run of the id that
     began after the folder was staged); when it can't (it was never made, or it ended with no run holding the files),
-    the folder goes. A folder with no mark is held to the same: nothing says its start may begin. Returns what went."""
+    the folder goes. A start still being made (marked pending by a live process; `settle`) is not asked: Temporal can't
+    tell "not made yet" from "never made". A folder with no mark is held to the same: nothing says its start may begin. Returns what went."""
     root = settings.state / "attachments"
     went = []
     for folder in sorted(root.iterdir()) if root.is_dir() else []:
@@ -151,7 +183,7 @@ def sweep(settings: EngineSettings, may_begin: Callable[[str, float], bool]) -> 
             gone = all(run.ended for run in held)
         else:
             mark = _start(folder)
-            gone = mark is None or not may_begin(*mark)
+            gone = mark is None or (not mark[2] and not may_begin(mark[0], mark[1]))
         if gone:
             shutil.rmtree(folder, ignore_errors=True)
             went.append(folder.name)

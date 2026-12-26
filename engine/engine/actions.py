@@ -297,7 +297,12 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
             await forget()  # files stay, and the run log's close (or the upkeep pass) removes them once it shows a run closed
             if e.status == RPCStatusCode.ALREADY_EXISTS:
                 raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None
+        await asyncio.to_thread(attachments.settle, settings, given, images)
         raise
+    except BaseException:  # the start is over, however: the upkeep pass may judge the folder from here
+        await asyncio.to_thread(attachments.settle, settings, given, images)
+        raise
+    await asyncio.to_thread(attachments.settle, settings, given, images)
     ops.log_action(settings, who, ACTIONS_LOG, f"{project_id}/{action}" + (f"/{subject}" if subject else ""), None,
                    {"flow": checked.flow, "workflow": workflow_id, "given": given})
     if refused := await flow_acts.started(client, workflow_id):  # the run was rejected: it holds nothing
