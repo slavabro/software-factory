@@ -33,8 +33,6 @@ from .model import Health, Pipeline, Snapshot, State
 from .providers import Provider, ProviderError, for_project
 from .settings import CiSettings, CiSettingsError
 
-REFUSED_LOOKBACK = 24 * 3600.0
-
 
 def state_dir() -> Path:
     from .. import engine  # the one owner of the factory's state folder
@@ -147,23 +145,32 @@ class Read:
     runners: list = field(default_factory=list)
     pipelines: list[Pipeline] = field(default_factory=list)
     note: str = ""
-    refused_at: dict[str, float] = field(default_factory=dict)  # targets GitHub refused on billing, and when last seen (kept by tick)
+    held: dict[str, float] = field(default_factory=dict)  # targets refused on billing, held since (policy.hold_refused)
+    seen: dict[str, float] = field(default_factory=dict)  # the newest refusal counted per target (kept by tick)
 
 
 def read(proj: Project, provider: Provider, now: float) -> Read:
-    """CI now: the live routing, each target's health, and the pipelines (provider.pipelines): every one still going
-    and every one of the last REFUSED_LOOKBACK, each with its jobs (a finished one's are kept, read once), and any
-    older one the newest of its workflow on its branch is told from, without them."""
+    """CI now: the live routing, each target's health with its billing refusals held (policy.hold_refused), and the
+    pipelines (provider.pipelines): every one still going and every one of the last `[ci] listed_hours`, each with
+    its jobs (a finished one's are kept, read once), and any older one the newest of its workflow on its branch is
+    told from, without them."""
+    s = proj.settings
     live = provider.live()
-    order, source, note = order_in_force(proj.settings, live)
+    order, source, note = order_in_force(s, live)
     runners = provider.runners()
-    health = {name: provider.health(t, runners, now) for name, t in proj.settings.targets.items()}
-    remembered = {k: float(v) for k, v in read_memory(proj.name).get("refused_at", {}).items() if isinstance(v, (int, float))}
-    health, refused_at = policy.hold_refused(health, remembered, now)
-    since = now - REFUSED_LOOKBACK
+    since = now - s.listed_hours * 3600
     pipelines = [_with_jobs(provider, p) if not p.state.finished or (p.created or 0.0) >= since else p
                  for p in provider.pipelines(since)]
-    return Read(live, order, source, health, runners, pipelines, note, refused_at)
+    memory = read_memory(proj.name)
+    held, seen = (_times(memory.get(k)) for k in ("held", "seen"))
+    refused, started = policy.refusals(pipelines, s.targets)
+    health, held, seen = policy.hold_refused({name: provider.health(t, runners, now) for name, t in s.targets.items()},
+                                             refused, started, held, seen, now, s.refused_retry_minutes * 60)
+    return Read(live, order, source, health, runners, pipelines, note, held, seen)
+
+
+def _times(kept: object) -> dict[str, float]:
+    return {k: float(v) for k, v in kept.items() if isinstance(v, (int, float))} if isinstance(kept, dict) else {}
 
 
 def _with_jobs(provider: Provider, p: Pipeline) -> Pipeline:
@@ -257,7 +264,7 @@ def tick(root: Path, provider: Provider | None = None, now: float | None = None,
         record_move(proj.name, entry)
         report.append(f"CI now runs on {target.name} (was {current or 'not set'}): {decision.why}")
         current = target.name
-    write_memory(proj.name, {"down_since": down, "checked_at": now, "target": current, "refused_at": r.refused_at})
+    write_memory(proj.name, {"down_since": down, "checked_at": now, "target": current, "held": r.held, "seen": r.seen})
     ok, _ = routable(provider, f"origin/{proj.default_branch}")
     if not ok:
         return report  # its jobs don't follow the router: a re-run would land where it already waits
@@ -288,6 +295,9 @@ def use(root: Path, order: list[str] | None, who: str, provider: Provider | None
     checked = proj.settings.check_order(order) if order is not None else None
     before = provider.live().get("order", "")
     provider.set_order(checked)
+    memory = read_memory(proj.name)
+    if memory.get("held"):  # a person set the order: a target held as refused is tried now
+        write_memory(proj.name, {**memory, "held": {}})
     after = ",".join(checked) if checked else ""
     if before != after:
         record_move(proj.name, {"at": _now_iso(now), "who": who, "order": after or "file",

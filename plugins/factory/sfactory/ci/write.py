@@ -27,13 +27,13 @@ KEYLINE = re.compile(r'^\s*("(?:[^"\\]|\\.)*"|[A-Za-z0-9_-]+)\s*=\s*(.*)$')
 
 # The [ci] keys CI's own form changes (from_fields): the router follows them. The rest of [ci] (its suites) the
 # project's settings form changes as its TOML.
-FORM_KEYS = ("provider", "order", "gate", "fail_over_minutes", "stall_minutes", "plumbing", "targets", "stages", "checks")
+NUMBERS = ("fail_over_minutes", "stall_minutes", "refused_retry_minutes", "listed_hours")  # whole numbers, each its unit
+FORM_KEYS = ("provider", "order", "gate", *NUMBERS, "plumbing", "targets", "stages", "checks")
 
 
 def to_raw(s: CiSettings) -> dict[str, Any]:
     """The settings as the TOML table they were read from (only what differs from nothing: every key written)."""
-    raw: dict[str, Any] = {"provider": s.provider, "order": list(s.order), "fail_over_minutes": s.fail_over_minutes,
-                           "stall_minutes": s.stall_minutes}
+    raw: dict[str, Any] = {"provider": s.provider, "order": list(s.order), **{k: getattr(s, k) for k in NUMBERS}}
     if s.gate:
         raw["gate"] = s.gate
     if s.plumbing:
@@ -72,12 +72,12 @@ def from_fields(base: dict[str, Any], fields: dict[str, str]) -> dict[str, Any]:
     for key in ("gate",):
         if key in fields:
             raw[key] = fields[key].strip()
-    for key in ("fail_over_minutes", "stall_minutes"):
+    for key in NUMBERS:
         if key in fields:
             try:
                 raw[key] = int(fields[key].strip())
             except ValueError:
-                raise CiSettingsError(f"{key.replace('_', ' ')}: a whole number of minutes") from None
+                raise CiSettingsError(f"{key.replace('_', ' ')}: a whole number of {key.rsplit('_', 1)[1]}") from None
     if "order" in fields:
         raw["order"] = _split(fields["order"])
     if "plumbing" in fields:
@@ -116,8 +116,8 @@ def from_fields(base: dict[str, Any], fields: dict[str, str]) -> dict[str, Any]:
 
 def to_fields(s: CiSettings) -> dict[str, str]:
     """The settings as the form shows them (the inverse of from_fields)."""
-    out = {"provider": s.provider, "order": ", ".join(s.order), "gate": s.gate, "fail_over_minutes": str(s.fail_over_minutes),
-           "stall_minutes": str(s.stall_minutes), "plumbing": ", ".join(s.plumbing),
+    out = {"provider": s.provider, "order": ", ".join(s.order), "gate": s.gate,
+           **{k: str(getattr(s, k)) for k in NUMBERS}, "plumbing": ", ".join(s.plumbing),
            "stages": "\n".join(f"{n}: {', '.join(js)}" for n, js in s.stages),
            "checks": "\n".join(f"{g} = {w}" for g, w in s.checks)}
     for name, t in s.targets.items():
@@ -134,7 +134,9 @@ def changes(before: CiSettings, after: CiSettings) -> list[tuple[str, str, str]]
     a, b = to_fields(before), to_fields(after)
     out = []
     for key, word in (("provider", "Provider"), ("order", "Order"), ("gate", "Gate"), ("fail_over_minutes", "Fail over after (minutes)"),
-                      ("stall_minutes", "Stuck after (minutes)"), ("plumbing", "Plumbing")):
+                      ("stall_minutes", "Stuck after (minutes)"),
+                      ("refused_retry_minutes", "Try a refused target again after (minutes)"),
+                      ("listed_hours", "Finished runs listed (hours)"), ("plumbing", "Plumbing")):
         if a[key] != b[key]:
             out.append((word, a[key] or "—", b[key] or "—"))
     for key in sorted(k for k in set(a) | set(b) if k.startswith("target.")):
@@ -208,8 +210,7 @@ def _old(block: str) -> tuple[dict[tuple[str, str], tuple[str, Any]], dict[str, 
     return lines, above
 
 
-DEFAULTS = {"provider": CiSettings.provider, "fail_over_minutes": CiSettings.fail_over_minutes,
-            "stall_minutes": CiSettings.stall_minutes}
+DEFAULTS = {"provider": CiSettings.provider, **{k: getattr(CiSettings, k) for k in NUMBERS}}
 TARGET_DEFAULTS = {"light": HOSTED_LIGHT, "heavy": HOSTED_HEAVY}  # what the reader takes when a target leaves them out
 
 
@@ -231,7 +232,7 @@ def render(raw: dict[str, Any], old_block: str = "") -> str:
         return list(above.get(name, [])) + [kept[0] if kept else shown]
 
     lines = head("ci", "[ci]")
-    for k in ("provider", "order", "gate", "plumbing", "fail_over_minutes", "stall_minutes"):
+    for k in ("provider", "order", "gate", "plumbing", *NUMBERS):
         if k not in raw or (k in DEFAULTS and raw[k] == DEFAULTS[k] and ("ci", k) not in old):
             continue
         lines += above.get(f"ci.{k}", []) + [line("ci", k, raw[k])]

@@ -2,8 +2,9 @@
 
 A CI system makes a job ready when every job it needs has finished, so jobs that became ready together form one
 stage, and the stages' order is the order they became ready in. That holds for any graph of `needs`, without reading
-the workflow files (which only some systems keep in the repo, each in its own format). Jobs ready within `GAP`
-seconds of each other share a stage: one finishing job releases its dependants a moment apart.
+the workflow files (which only some systems keep in the repo, each in its own format). A job made ready after a job
+of the stage before it finished may need that job: it starts the next stage. One made ready while every job of the
+stage was still unfinished cannot need any of them: it shares the stage. Causes, not a tolerance in seconds.
 """
 
 from __future__ import annotations
@@ -11,8 +12,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .model import Job, State
-
-GAP = 4.0  # seconds
 
 
 @dataclass(frozen=True)
@@ -36,14 +35,12 @@ def rollup(states: list[State]) -> State:
 def stages(jobs: tuple[Job, ...] | list[Job], gate: str = "") -> list[Stage]:
     ordered = sorted(jobs, key=lambda j: (j.created is None, j.created or 0.0, j.name))
     groups: list[list[Job]] = []
-    last: float | None = None
     for job in ordered:
-        if job.created is None or last is None or job.created - last > GAP or not groups:
+        done = [j.finished for j in groups[-1] if j.finished is not None] if groups else []
+        if job.created is None or not groups or groups[-1][-1].created is None or (done and job.created >= min(done)):
             groups.append([job])
         else:
             groups[-1].append(job)
-        if job.created is not None:
-            last = job.created
     out: list[Stage] = []
     for group in groups:
         gated = [j for j in group if gate and j.name == gate]

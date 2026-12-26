@@ -12,8 +12,8 @@ The router workflow (`router_files`, written by `factory ci init`) is the first 
 variables once per run, so every job of a run lands on the same target, and a fork's pull request never reaches a
 pool. Every other job takes `runs-on: ${{ fromJSON(needs.<router>.outputs.light|heavy) }}`.
 
-A hosted target is down while GitHub's status page reports an Actions outage, or GitHub refused a run of this repo on
-billing in the last hour; a pool is down while none of its runners is online.
+A hosted target is down while GitHub's status page reports an Actions outage; a pool is down while none of its runners
+is online. A hosted target GitHub refused on billing is CI control's state (policy.hold_refused).
 """
 
 from __future__ import annotations
@@ -42,16 +42,13 @@ SUITE_PATH = ".github/workflows/factory-ci-suite.yml"
 ROUTER_JOB = "Pick runner"  # the router's job name: the check name deployers and gates already know
 WORKFLOWS = ".github/workflows/"
 STATUS_URL = "https://www.githubstatus.com/api/v2/components.json"
-STATUS_FRESH = 60.0  # seconds GitHub's status is kept
 DOWN = {"partial_outage", "major_outage"}
-REFUSED_WITHIN = 3600.0  # a billing refusal this recent marks hosted down
 # GitHub's annotation on a job it would not start: "…recent account payments have failed or your spending limit
 # needs to be increased…" — money, not code.
 BILLING = re.compile(r"spending limit|billing|payments? (have )?failed", re.IGNORECASE)
 RUNS_ON = re.compile(r"^\s*runs-on:\s*(\S.*)$")
 
 Run = Callable[..., subprocess.CompletedProcess[str]]
-_status_cache: dict[str, tuple[float, str]] = {}
 # A finished pipeline's jobs never change: kept across reads (by checkout, run and attempt) while the newest list read
 # (`pipelines`) still shows the run.
 _finished: dict[tuple[str, str, int], tuple[Job, ...]] = {}
@@ -84,20 +81,15 @@ def runs_on_json(target: Target, weight: str) -> str:
     return json.dumps(target.runs_on(weight), separators=(",", ":"))
 
 
-def actions_status(fetch: Callable[[str], bytes] | None = None, now: float | None = None) -> str:
+def actions_status(fetch: Callable[[str], bytes] | None = None) -> str:
     """GitHub's own word for Actions (operational, degraded_performance, partial_outage, major_outage), or "" when the
-    status page could not be read. Kept a minute."""
-    now = time.time() if now is None else now
-    kept = _status_cache.get(STATUS_URL)
-    if kept and now - kept[0] < STATUS_FRESH:
-        return kept[1]
+    status page could not be read. A provider reads it once a pass (one provider is one pass)."""
     try:
         raw = (fetch or _fetch)(STATUS_URL)
         components = json.loads(raw).get("components", [])
         word = next((str(c.get("status", "")) for c in components if c.get("name") == "Actions"), "")
     except Exception:  # noqa: BLE001 — the status page is one signal; unread, it says nothing
         word = ""
-    _status_cache[STATUS_URL] = (now, word)
     return word
 
 
@@ -129,6 +121,7 @@ class GitHubActions(Provider):
         self._run, self._status, self._sleep = run, status, sleep
         self._pipelines: dict[float, list[Pipeline]] = {}
         self._jobs: dict[tuple[str, int, float | None], tuple[Job, ...]] = {}
+        self._word: str | None = None  # GitHub's status for Actions, read once a pass (one provider is one pass)
 
     # ---- gh ----------------------------------------------------------------------------------------------------
 
@@ -253,26 +246,15 @@ class GitHubActions(Provider):
             why = (f"none of its {len(mine)} runners is online" if mine
                    else f"no runner with the label {target.label} is registered")
             return Health(target.name, False, why)
-        word = self._status()
+        if self._word is None:
+            self._word = self._status()
+        word = self._word
         if word in DOWN:
             return Health(target.name, False, f"GitHub reports Actions: {word.replace('_', ' ')}")
-        recent = [p for p in self.pipelines_where(since=now - REFUSED_WITHIN, failed=True)
-                  if p.state is State.FAILED and p.created and now - p.created < REFUSED_WITHIN]
-        refused = self._refused_on(recent, target)
-        if refused:
-            return Health(target.name, False, f"GitHub refused {len(refused)} run{'s' if len(refused) > 1 else ''} on "
-                                              "billing in the last hour (Actions minutes or the spending limit)", refused=True)
+        # a billing refusal is CI control's state, read from the runs it reads (policy.refusals, policy.hold_refused)
         say = "GitHub reports Actions: operational" if word == "operational" else (
             f"GitHub reports Actions: {word.replace('_', ' ')}" if word else "GitHub's status page could not be read")
         return Health(target.name, True, say)
-
-    def _refused_on(self, pipelines: list[Pipeline], target: Target) -> list[Pipeline]:
-        out = []
-        for p in pipelines:
-            jobs = self.jobs(p)
-            if any(j.refused and (not j.labels or set(j.labels) & set(target.light + target.heavy)) for j in jobs):
-                out.append(p)
-        return out
 
     def routes_to(self, live: dict[str, str], target: Target) -> bool:
         return (live.get("target") == target.name and live.get("light") == runs_on_json(target, "light")

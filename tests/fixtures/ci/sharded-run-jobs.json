@@ -1,0 +1,214 @@
+{
+ "_recorded": "the jobs of one real GitHub Actions run (a test-sharded CI) as the REST API lists them, with its ids, runner names and links replaced",
+ "jobs": [
+  {
+   "id": 100,
+   "name": "runner / Pick runner",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T00:26:12Z",
+   "started_at": "2026-12-26T00:26:15Z",
+   "completed_at": "2026-12-26T00:26:19Z",
+   "labels": [
+    "ubuntu-slim"
+   ],
+   "runner_id": 1,
+   "runner_name": "GitHub Actions 1",
+   "steps": [
+    {
+     "name": "run"
+    }
+   ]
+  },
+  {
+   "id": 101,
+   "name": "Tests + self-check",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T00:26:19Z",
+   "started_at": "2026-12-26T00:26:25Z",
+   "completed_at": "2026-12-26T00:41:57Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "runner_id": 2,
+   "runner_name": "GitHub Actions 2",
+   "steps": [
+    {
+     "name": "run"
+    }
+   ]
+  },
+  {
+   "id": 102,
+   "name": "Runtime (Temporal core)",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T00:26:19Z",
+   "started_at": "2026-12-26T00:26:25Z",
+   "completed_at": "2026-12-26T00:33:16Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "runner_id": 3,
+   "runner_name": "GitHub Actions 3",
+   "steps": [
+    {
+     "name": "run"
+    }
+   ]
+  },
+  {
+   "id": 103,
+   "name": "Engine (Temporal workflows) / plan",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T00:26:19Z",
+   "started_at": "2026-12-26T00:26:21Z",
+   "completed_at": "2026-12-26T00:26:38Z",
+   "labels": [
+    "ubuntu-slim"
+   ],
+   "runner_id": 4,
+   "runner_name": "GitHub Actions 4",
+   "steps": [
+    {
+     "name": "run"
+    }
+   ]
+  },
+  {
+   "id": 104,
+   "name": "Engine (Temporal workflows) / shard (1)",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T00:26:38Z",
+   "started_at": "2026-12-26T00:26:44Z",
+   "completed_at": "2026-12-26T00:31:55Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "runner_id": 5,
+   "runner_name": "GitHub Actions 5",
+   "steps": [
+    {
+     "name": "run"
+    }
+   ]
+  },
+  {
+   "id": 105,
+   "name": "Engine (Temporal workflows) / shard (6)",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T00:26:38Z",
+   "started_at": "2026-12-26T00:26:45Z",
+   "completed_at": "2026-12-26T00:31:52Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "runner_id": 6,
+   "runner_name": "GitHub Actions 6",
+   "steps": [
+    {
+     "name": "run"
+    }
+   ]
+  },
+  {
+   "id": 106,
+   "name": "Engine (Temporal workflows) / shard (4)",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T00:26:38Z",
+   "started_at": "2026-12-26T00:26:55Z",
+   "completed_at": "2026-12-26T00:30:34Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "runner_id": 7,
+   "runner_name": "GitHub Actions 7",
+   "steps": [
+    {
+     "name": "run"
+    }
+   ]
+  },
+  {
+   "id": 107,
+   "name": "Engine (Temporal workflows) / shard (3)",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T00:26:38Z",
+   "started_at": "2026-12-26T00:26:43Z",
+   "completed_at": "2026-12-26T00:31:09Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "runner_id": 8,
+   "runner_name": "GitHub Actions 8",
+   "steps": [
+    {
+     "name": "run"
+    }
+   ]
+  },
+  {
+   "id": 108,
+   "name": "Engine (Temporal workflows) / shard (5)",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T00:26:38Z",
+   "started_at": "2026-12-26T00:26:44Z",
+   "completed_at": "2026-12-26T00:31:37Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "runner_id": 9,
+   "runner_name": "GitHub Actions 9",
+   "steps": [
+    {
+     "name": "run"
+    }
+   ]
+  },
+  {
+   "id": 109,
+   "name": "Engine (Temporal workflows) / shard (2)",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T00:26:38Z",
+   "started_at": "2026-12-26T00:26:44Z",
+   "completed_at": "2026-12-26T00:31:14Z",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "runner_id": 10,
+   "runner_name": "GitHub Actions 10",
+   "steps": [
+    {
+     "name": "run"
+    }
+   ]
+  },
+  {
+   "id": 110,
+   "name": "Engine (Temporal workflows) / verify",
+   "status": "completed",
+   "conclusion": "success",
+   "created_at": "2026-12-26T00:31:55Z",
+   "started_at": "2026-12-26T00:31:59Z",
+   "completed_at": "2026-12-26T00:32:15Z",
+   "labels": [
+    "ubuntu-slim"
+   ],
+   "runner_id": 11,
+   "runner_name": "GitHub Actions 11",
+   "steps": [
+    {
+     "name": "run"
+    }
+   ]
+  }
+ ]
+}
