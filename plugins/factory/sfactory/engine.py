@@ -82,9 +82,10 @@ COMMIT = "COMMIT"  # in each build: the commit it was snapshotted from (not an i
 
 # Build ID: everything the build contains (docs/designs/engine.md, section 6). It is computed over the same paths the
 # snapshot takes (SNAPSHOT), every file but caches and tests, so what the worker and the Desk read at run time (a report
-# template, a flow, a document template, a skill) can never change without a new build: a list of "the code" kept apart
-# from what is shipped is how a changed template was once deployed as the old one.
-SKIP_PARTS = {"__pycache__", "tests", ".venv", "build", "infra", ".git"}
+# template, a flow, a document template, a skill, the server's compose file each deploy applies) can never change without
+# a new build: a list of "the code" kept apart from what is shipped is how a changed template was once deployed as the old
+# one, and how a changed compose file once rolled out as a success while the old image ran on.
+SKIP_PARTS = {"__pycache__", "tests", ".venv", "build", ".git"}
 
 
 def build_id(root: Path) -> str:

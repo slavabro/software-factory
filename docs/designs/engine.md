@@ -248,7 +248,8 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
 
 - **Build ID** = a hash of every file the build contains (the paths of `SNAPSHOT`: `engine/`, `runtime/`,
   `plugins/factory/`, minus caches and tests), so what the worker and the Desk read at run time (a report template, a
-  flow, a document template, a skill) is part of it: it can never change without a new build. A merge that changes none
+  flow, a document template, a skill, the server's compose file that each deploy applies) is part of it: it can never
+  change without a new build. A merge that changes none
   of those files (docs) deploys nothing.
 - **A run is pinned to the flow it started with.** `flow_start` pins the default branch's commit to a git ref per open run
   (`refs/factory/flows/<run>`, `sfactory/flow.py` `pin_run`), and every step, answer and page about the run reads the flow,
