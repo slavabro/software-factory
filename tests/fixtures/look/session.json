@@ -136,6 +136,21 @@
  {
   "method": "Runtime.evaluate",
   "params": {
+   "expression": "Promise.all([document.fonts.ready, ...document.getAnimations().filter(a => a.effect && a.effect.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => null))]).then(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))))",
+   "returnByValue": true,
+   "awaitPromise": true
+  },
+  "result": {
+   "result": {
+    "type": "boolean",
+    "value": true
+   }
+  },
+  "events": []
+ },
+ {
+  "method": "Runtime.evaluate",
+  "params": {
    "expression": "({w: document.documentElement.scrollWidth, c: document.documentElement.clientWidth, h: document.documentElement.scrollHeight, dark: matchMedia('(prefers-color-scheme: dark)').matches})",
    "returnByValue": true
   },

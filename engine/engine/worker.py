@@ -68,7 +68,7 @@ def make_worker(
         # every activity: the one liveness bound and no time of its own, beaten for while it runs (factory_runtime/temporal/liveness.py)
         interceptors=[Liveness.of(settings),
                       # the machine is held while a run has work in flight (engine/awake.py)
-                      Awake(still_open(client), sleeps.Record(settings.state), at_once=settings.at_once.temporal),
+                      Awake(still_open(client), sleeps.Record(settings.state, settings.retention_days), at_once=settings.at_once.temporal),
                       *interceptors],
         # On stop: stop_grace for activities to finish, then they are cancelled and each stops what it started (up to
         # stop_grace again); the service manager allows both (sfactory/engine.py stop_allowance).

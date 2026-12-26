@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -78,14 +79,22 @@ class ServingTest(Base):
         self.assertIn("exited (4)", str(caught.exception))
         self.assertIn("serve.log", str(caught.exception))
 
-    def test_an_app_that_never_answers_is_not_looked_without_a_real_wait(self):
-        cfg = cfg_for(self.root, "serve = 'exec sleep 30'\nstart_seconds = 60")
+    def test_an_app_silent_for_the_liveness_bound_is_stuck_one_that_keeps_saying_something_is_waited_for(self):
+        cfg = cfg_for(self.root, "serve = 'exec sleep 30'")
         ticks = itertools.count(0, 100)
         with self.assertRaises(run.NotLooked) as caught, \
+                mock.patch.object(run, "request", side_effect=OSError("refused")), \
                 run.serving(cfg, self.out / "serve.log", clock=lambda: next(ticks), sleep=lambda s: None):
             self.fail("it yielded")
-        self.assertIn("did not answer / in 60 s", str(caught.exception))
+        bound = run.runner.liveness_bound()
+        self.assertIn(f"nor wrote anything for {bound:g} s (the liveness bound)", str(caught.exception))
         self.assertIn("serve.log", str(caught.exception))
+        talking = cfg_for(self.root, "serve = 'while true; do echo starting; sleep 0.05; done'")
+        asked = itertools.count()
+        answers = lambda url, timeout: (run.Reply(200, url) if next(asked) > 40 else (_ for _ in ()).throw(OSError()))  # noqa: E731
+        with mock.patch.object(run, "request", side_effect=answers), \
+                run.serving(talking, self.out / "talk.log", sleep=lambda s: time.sleep(0.01)) as base:
+            self.assertTrue(base.startswith("http://127.0.0.1:"))  # past no clock of its own: it kept saying something
 
     def test_no_serve_command_is_not_looked_naming_look(self):
         with self.assertRaises(run.NotLooked) as caught, run.serving(cfg_for(self.root, ""), self.out / "serve.log"):

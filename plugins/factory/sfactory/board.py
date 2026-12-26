@@ -5,7 +5,8 @@ sections 1 and 2).
 Columns: Open; Approved · To do (always shown, empty or not: it is where a card is dragged); In progress
 (only while it holds a task no stage can place); the stages of each flow a task can be started in (the kinds' bound
 `task.start` flows, and any flow a run on a task is in now);
-Done and Dropped (the last `days` days, with the whole count); Unmapped (what the project's settings can't place).
+Done and Dropped (by default the open work's: closed in a bucket still open, or with no bucket since the oldest open
+task began; a person picks the last `days` days or every one; always with the whole count); Unmapped (what the project's settings can't place).
 
 Where a card sits, one rule: a run on the task in flight puts it in the stage of the step it is on (waiting for you
 at a human step); otherwise its status does. Filters, swimlanes and the view are `Filters`, whose names are the
@@ -31,7 +32,7 @@ from .ui.listview import ALL
 
 VIEWS = ("board", "list", "plan")
 LANES = ("bucket", "department", "kind", "priority", "none")
-DONE_DAYS = 14
+CURRENT = "open"  # Done and Dropped: the open work's (`current`), what a view shows until the person picks a window
 FAILED = ("failed", "budget", "interrupted", "rejected", "timeout")
 SORTS = ("key", "title", "column", "bucket", "kind", "department", "priority", "size", "updated")
 NO_BUCKET = "No bucket"
@@ -51,7 +52,7 @@ class Filters:
     blocked: bool = False
     in_flow: bool = False
     has_pr: bool = False
-    days: int | None = DONE_DAYS  # Done and Dropped from the last this many days; None: every one (`all`)
+    days: int | str | None = CURRENT  # Done and Dropped: the open work's (CURRENT), the last N days, or None: every one
     lanes: str = "bucket"
     sort: str = "key"
     fold: tuple[str, ...] = ()  # lanes folded to their header
@@ -69,7 +70,7 @@ class Filters:
             priority=str(query.get("priority", "")), size=str(query.get("size", "")),
             column=str(query.get("column", "")), blocked=flag("blocked"), in_flow=flag("in_flow"),
             has_pr=flag("has_pr"),
-            days=None if days == ALL else int(days) if days.isdigit() and int(days) > 0 else DONE_DAYS,
+            days=None if days == ALL else int(days) if days.isdigit() and int(days) > 0 else CURRENT,
             lanes=query.get("lanes", "") if query.get("lanes") in LANES else "bucket",
             sort=query.get("sort", "") if query.get("sort", "").lstrip("-") in SORTS else "key",
             fold=tuple(f for f in str(query.get("fold", "")).split(",") if f))
@@ -146,6 +147,7 @@ class Card:
     unmapped: tuple[str, ...]  # what the settings can't place
     design: str
     lane: str
+    current: bool = True  # open, or closed as the open work's (closed_shown CURRENT): what the default view shows
 
     @property
     def waits(self) -> bool:
@@ -378,11 +380,13 @@ def build(project: str, settings: TaskSettings, tasks: list[Task], buckets: list
     all_cards = [replace(c, blocked=tuple((k, t, placed.get(k, w)) for k, t, w in c.blocked)) if c.blocked else c
                  for c in all_cards]
 
-    cutoff = None if filters.days is None else now - dt.timedelta(days=filters.days)
+    shows = closed_shown(filters.days, tasks, buckets, now)
+    open_work = closed_shown(CURRENT, tasks, buckets, now)
+    all_cards = [replace(c, current=not c.task.is_closed or open_work(c.task)) for c in all_cards]
 
     def keep(c: Card) -> bool:
         t, f = c.task, filters
-        if cutoff and c.column in ("done", "dropped") and (_ts(t.closed or t.updated) or now) < cutoff:
+        if c.column in ("done", "dropped") and not shows(t):
             return False
         if f.q and not all(w in f"{t.key} #{t.key} {t.title}".lower() for w in f.q.lower().split()):
             return False
@@ -475,10 +479,34 @@ def flows_of(project: Any, known: frozenset[str]) -> dict[str, FlowInfo]:
     return out
 
 
-def runs_of(project: str, days: int | None, also: Iterable[str] = (), *, tasks: Iterable[Task] | None = None,
-            now: dt.datetime | None = None) -> list[Any]:
+_EVER = dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+
+
+def closed_shown(days: int | str | None, tasks: list[Task], buckets: Iterable[Bucket],
+                 now: dt.datetime) -> Any:
+    """Which closed tasks a view shows (Filters.days): None every one; a number those closed in the last that many
+    days; CURRENT the open work's, by the buckets' and the tasks' own state."""
+    if days is None:
+        return lambda t: True
+    if isinstance(days, int):
+        cutoff = now - dt.timedelta(days=days)
+        return lambda t: (_ts(t.closed or t.updated) or now) >= cutoff
+    shut = {b.name for b in buckets if b.state == "closed"}
+    begun = [_ts(t.created) for t in tasks if not t.is_closed]
+    # an open task whose start isn't known may be the oldest: every closed one shows, none is hidden on a guess
+    since = None if not begun else min((s for s in begun if s), default=None) if all(begun) else _EVER
+
+    def shows(t: Task) -> bool:
+        if t.bucket:
+            return t.bucket not in shut
+        return since is not None and (_ts(t.closed or t.updated) or now) >= since
+    return shows
+
+
+def runs_of(project: str, days: int | str | None, also: Iterable[str] = (), *, tasks: Iterable[Task] | None = None,
+            now: dt.datetime | None = None, buckets: Iterable[Bucket] | None = None) -> list[Any]:
     """The runs a board reads, through the run log's subject index: every run on a task still open, on one closed
-    inside the done window (`days`, Filters.days; None: every one), on one a run is still going on, and on the tasks
+    inside the done window (`days`, Filters.days: the open work's by default; None: every one), on one a run is still going on, and on the tasks
     in `also` (a card a link opens, whatever its window). A task closed before the window is placed by its open runs
     only and its card is not shown, so its history costs nothing: the read grows with the open work and the window,
     never with the log. `tasks`: the projection's, when the caller read them. A page that builds the board more than
@@ -487,10 +515,12 @@ def runs_of(project: str, days: int | None, also: Iterable[str] = (), *, tasks: 
     from .tasks.store import TaskStore
 
     now = now or dt.datetime.now(dt.timezone.utc)
-    cutoff = None if days is None else now - dt.timedelta(days=days)
+    every = list(TaskStore().tasks(project) if tasks is None else tasks)
+    if buckets is None:
+        buckets = TaskStore().buckets(project) if days == CURRENT else ()
+    shows = closed_shown(days, every, buckets, now)
     going = runlog.find(project, target="task", open_only=True)
-    keys = {t.key for t in (TaskStore().tasks(project) if tasks is None else tasks)
-            if not t.is_closed or cutoff is None or (_ts(t.closed or t.updated) or now) >= cutoff}
+    keys = {t.key for t in every if not t.is_closed or shows(t)}
     keys |= {r.subject for r in going} | set(also)
     return runlog.find(project, target="task", subject=sorted(keys)) if keys else []
 
@@ -519,9 +549,9 @@ def load(project: Any, filters: Filters, *, store: Any = None, runs: list[Any] |
         source, link = f"{settings.tracker_kind}: {e}", ""
     departments = {d.id: d.name for d in org_mod.load().departments}
     default = project.catalog.actions.get("task.start", {}).get("flow", "")
-    tasks = store.tasks(cfg.project)
-    built = build(cfg.project, settings, tasks, store.buckets(cfg.project), store.feed(cfg.project),
-                  runs_of(cfg.project, filters.days, tasks=tasks) if runs is None else runs,
+    tasks, buckets = store.tasks(cfg.project), store.buckets(cfg.project)
+    built = build(cfg.project, settings, tasks, buckets, store.feed(cfg.project),
+                  runs_of(cfg.project, filters.days, tasks=tasks, buckets=buckets) if runs is None else runs,
                   flows_of(project, frozenset(departments)),
                   bindings, default, filters, departments, source=source, link=link,
                   root=designs_root or cfg.root)

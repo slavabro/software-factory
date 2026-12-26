@@ -223,8 +223,8 @@ def entry(session: list[dict], method: str, nth: int = 0) -> dict:
 
 
 def measured(session: list[dict]) -> dict:
-    """The measuring script's answer: the recording's third evaluate (after the landing address and the wait)."""
-    return entry(session, "Runtime.evaluate", 2)["result"]["result"]["value"]
+    """The measuring script's answer: the recording's fourth evaluate (after the landing address, the wait and the settling)."""
+    return entry(session, "Runtime.evaluate", 3)["result"]["result"]["value"]
 
 
 def navigate_events(session: list[dict]) -> list[dict]:
@@ -250,7 +250,7 @@ def edit(scenario: str, session: list[dict]) -> None:
     elif scenario == "scheme_not_applied":
         measured(session)["dark"] = False
     elif scenario == "unmeasurable":
-        entry(session, "Runtime.evaluate", 2)["result"] = {"result": {"type": "undefined"}}
+        entry(session, "Runtime.evaluate", 3)["result"] = {"result": {"type": "undefined"}}
     elif scenario == "overflow_and_errors":
         measured(session)["w"] = 600
         events += [{"method": "Runtime.exceptionThrown", "params": {"exceptionDetails": {

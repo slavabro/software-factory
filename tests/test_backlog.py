@@ -174,7 +174,8 @@ class Board(unittest.TestCase):
 
     def make(self, tasks: list[Task], runs: list = (), filters: board.Filters | None = None,
              bindings: bindings_mod.Bindings | None = None) -> board.Board:
-        return board.build("o/r", SETTINGS, tasks, [Bucket("M1", due="2027-01-31")], None, list(runs), self.flows(),
+        return board.build("o/r", SETTINGS, tasks, [Bucket("M1", due="2027-01-31"), Bucket("M0", state="closed")],
+                           None, list(runs), self.flows(),
                            bindings or bindings_mod.Bindings(), "feature-delivery", filters or board.Filters(),
                            {"engineering": "Engineering", "quality": "Quality"}, now=self.NOW)
 
@@ -246,7 +247,8 @@ class Board(unittest.TestCase):
             self.assertEqual(sum(read), first)  # the open run read twice: going on, and among its task's
             every = runlog.find("o/r", target="task")
             bounded = board.runs_of("o/r", 14, tasks=tasks + more, now=self.NOW)
-        whole, cut = self.make(tasks + more, every), self.make(tasks + more, bounded)
+        window = board.Filters(days=14)
+        whole, cut = self.make(tasks + more, every, window), self.make(tasks + more, bounded, window)
         self.assertEqual([(c.task.key, c.column, c.run, c.stopped, c.runs) for c in cut.cards],
                          [(c.task.key, c.column, c.run, c.stopped, c.runs) for c in whole.cards])
         self.assertEqual((cut.counts, cut.columns), (whole.counts, whole.columns))
@@ -338,11 +340,25 @@ class Board(unittest.TestCase):
         self.assertEqual(b.counts["blocked"], 1)
 
     def test_done_outside_the_window_is_counted_but_not_shown(self):
-        b = self.make([task("1", status="done", closed="2026-10-01T00:00:00Z"),
-                       task("2", status="done", closed="2026-12-04T00:00:00Z")])
+        tasks = [task("1", status="done", closed="2026-10-01T00:00:00Z"),
+                 task("2", status="done", closed="2026-12-04T00:00:00Z")]
+        b = self.make(tasks, filters=board.Filters(days=14))  # a window the person picks
         done = b.column("done")
         self.assertEqual((done.count, done.total), (1, 2))
         self.assertIsNone(b.card("1"))
+
+    def test_by_default_done_shows_the_open_works_by_state_with_no_count_of_days(self):
+        tasks = [task("1", status="done", bucket="M0", closed="2026-12-04T00:00:00Z"),  # its bucket closed: not shown
+                 task("2", status="done", bucket="M1", closed="2001-01-01T00:00:00Z"),  # its bucket still open: shown
+                 Task(key="3", title="open", created="2026-11-20T00:00:00Z"),
+                 task("4", status="done", closed="2026-11-01T00:00:00Z"),  # before the oldest open task began
+                 task("5", status="dropped", closed="2026-11-25T00:00:00Z")]  # since it began
+        b = self.make(tasks)
+        self.assertEqual(sorted(c.task.key for c in b.cards if c.column in ("done", "dropped")), ["2", "5"])
+        self.assertEqual(b.column("done").total, 3)  # the whole count still says
+        self.assertEqual(board.Filters().query(), {})  # the default is no window at all
+        nothing_open = self.make([t for t in tasks if t.key != "3"])
+        self.assertEqual([c.task.key for c in nothing_open.cards], ["2"])
 
     def test_filters_narrow_and_lanes_follow_the_plan(self):
         tasks = [task("1", bucket="M1", kind="feature", title="Feeds"), task("2", bucket="Now", kind="bug"),
@@ -369,7 +385,7 @@ class Board(unittest.TestCase):
         self.assertEqual(board.Filters.parse({"days": "40000"}).days, 40000)  # any count of days the person asks for
         old = [Task(key="1", title="long done", status="done", closed="2001-01-01T00:00:00Z")]
         self.assertEqual([c.task.key for c in self.make(old, filters=every).cards], ["1"])
-        self.assertEqual(self.make(old, filters=board.Filters()).cards, [])  # the default window: not that far back
+        self.assertEqual(self.make(old, filters=board.Filters()).cards, [])  # the open work's: no open task, no bucket
 
     def test_run_menu_lists_the_kinds_flow_first(self):
         flows = self.flows()

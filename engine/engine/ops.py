@@ -2408,7 +2408,7 @@ def run_slept(settings: EngineSettings, run_id: str) -> Slept | None:
     run = factory_runlog.get(run_id)
     if run is None or run.executor != "engine":
         return None
-    record, now = sleeps.Record(settings.state), time.time()
+    record, now = sleeps.Record(settings.state, settings.retention_days), time.time()
     per: dict[str, tuple[float, float]] = {}  # step -> (asleep, awake)
     powers: list[str] = []
     for row in run.steps:

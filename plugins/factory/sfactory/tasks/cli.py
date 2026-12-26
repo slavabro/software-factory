@@ -162,8 +162,9 @@ def parser() -> argparse.ArgumentParser:
     for name in ("q", "kind", "department", "bucket", "priority", "size", "column", "sort"):
         bd.add_argument(f"--{name}", default="")
     bd.add_argument("--lanes", choices=board_mod.LANES, default="bucket")
-    bd.add_argument("--days", default="", help=f"Done and Dropped from the last N days, or {board_mod.ALL} "
-                                               f"(default {board_mod.DONE_DAYS})")
+    bd.add_argument("--days", default="", help=f"Done and Dropped from the last N days, or {board_mod.ALL} (default: "
+                                               "the open work's, closed in a bucket still open or since the oldest "
+                                               "open task began)")
     for name in ("blocked", "in-flow", "has-pr"):
         bd.add_argument(f"--{name}", action="store_true", dest=name.replace("-", "_"))
     bd.add_argument("--json", action="store_true")

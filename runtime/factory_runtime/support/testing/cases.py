@@ -283,11 +283,11 @@ class SupportCases(_Cases):
         self.tick(QUIET)
         self.assertNotEqual(self.signal().id, case.id)
 
-    def test_a_question_no_one_answered_is_asked_again(self) -> None:
+    def test_a_question_stays_open_until_answered_and_one_whose_run_ended_is_asked_again(self) -> None:
         case = self.asked()
-        self.tick(model.ASK_AGAIN)
-        self.assertTrue(model.question_is_old(self.case(case.id), self.now))
-        self.assertEqual(self.wakes(), [])  # its run still asks
+        self.tick(dt.timedelta(days=365))
+        self.assertEqual(self.wakes(), [])  # its run still asks, however long: no time ends it
+        self.assertEqual(self.case(case.id).waiting_on, model.PERSON)
         self.run_for(self.only(self.wakes(Facts(ended=frozenset({(case.id, case.run)}))), model.QUESTION))
         self.assertEqual(len(self.notifier.sent), 2)
 
@@ -365,11 +365,14 @@ class SupportCases(_Cases):
     def test_one_at_a_time_and_a_start_that_never_claimed_is_woken_again(self) -> None:
         first, second = self.signal(lamp="a"), self.signal(lamp="b")
         self.assertEqual([w.case.id for w in self.wakes()], [first.id])
-        self.assertEqual(self.wakes(), [])
-        self.tick(model.WAKE_LEASE)
-        [again] = self.wakes()
+        going = Facts(starting=frozenset({first.id}))  # the run started for it goes on: it holds the one place
+        self.assertEqual(self.wakes(going), [])
+        self.tick(dt.timedelta(days=365))
+        self.assertEqual(self.wakes(going), [])  # by its run's state: no time takes the place back
+        [again] = self.wakes()  # that run ended and never claimed it
         self.assertEqual((again.case.id, again.case.wakes), (first.id, 2))
-        self.assertEqual(self.support.sweep(PROJECT, Facts(), self.tick(model.WAKE_LEASE), start=False), [])
+        self.assertNotEqual(again.key, model.wake_key(first))
+        self.assertEqual(self.support.sweep(PROJECT, Facts(), self.tick(), start=False), [])
 
     def test_a_run_that_dies_twice_is_stopped_and_a_person_told(self) -> None:
         case = self.signal()

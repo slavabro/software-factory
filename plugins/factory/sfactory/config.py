@@ -207,7 +207,6 @@ class Efficiency:
     poll_commands: list[str] = field(default_factory=lambda: list(DEFAULT_POLL_COMMANDS))
     corrections: list[str] = field(default_factory=list)  # regexes for a correcting prompt; empty = the defaults
     expensive_models: list[str] = field(default_factory=lambda: ["*opus*"])  # globs: a top-tier model
-    max_tasks: int = 5  # tasks or PRs one run files
 
     def limit(self, name: str) -> float:
         return self.thresholds.get(name, DEFAULT_THRESHOLDS[name])

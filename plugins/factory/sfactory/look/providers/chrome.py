@@ -22,6 +22,10 @@ from . import cdp as cdp_mod
 APPEARS = ("new Promise(done => {{ const sel = {}; if (document.querySelector(sel)) return done(true); "
            "new MutationObserver((_, seen) => {{ if (document.querySelector(sel)) {{ seen.disconnect(); done(true); }} }})"
            ".observe(document, {{subtree: true, childList: true, attributes: true}}); }})")
+# Settled: its fonts loaded, every animation that ends has ended (a spinner's never does), then two frames drawn.
+SETTLED = ("Promise.all([document.fonts.ready, ...document.getAnimations()"
+           ".filter(a => a.effect && a.effect.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => null))])"
+           ".then(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))))")
 MEASURE = ("({w: document.documentElement.scrollWidth, c: document.documentElement.clientWidth, "
            "h: document.documentElement.scrollHeight, dark: matchMedia('(prefers-color-scheme: dark)').matches})")
 
@@ -78,7 +82,12 @@ class ChromeDriver:
             if appeared is not True:
                 shot.why = never_appeared(look.wait)
                 return shot
-        self.sleep(look.settle_ms / 1000)
+        try:
+            self._value(SETTLED, settles=True)  # the page's own events, never a guessed pause
+        except cdp_mod.Unheard:  # it never settled, and the browser said nothing more for the liveness bound
+            pass  # taken as it is: its motion is what the look shows
+        if look.settle_ms:
+            self.sleep(look.settle_ms / 1000)  # the design's extra pause, for motion no event tells
         measured = self._value(MEASURE)
         if not isinstance(measured, dict) or not {"w", "c", "h", "dark"} <= set(measured):
             shot.why = UNMEASURED

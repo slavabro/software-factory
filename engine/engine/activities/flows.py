@@ -429,7 +429,7 @@ class FlowActivities:
 
     def _asleep(self, begun: str, ended: str) -> float:
         """Seconds the machine slept between two run log times, by its record (engine/sleeps.py)."""
-        return sleeps.Record(self.settings.state).slept(_wall(begun), _wall(ended))
+        return sleeps.Record(self.settings.state, self.settings.retention_days).slept(_wall(begun), _wall(ended))
 
     def _slept_through(self, inp: FlowStepInput) -> bool:
         """Whether the machine slept through this step's open attempt, from its start until the server gave its session
@@ -443,7 +443,7 @@ class FlowActivities:
 
     def _slept_since(self, begun: str) -> bool:
         """Whether the machine slept since `begun` (a step's start in the run log), by its record."""
-        return sleeps.Record(self.settings.state).slept(_wall(begun)) > 0
+        return sleeps.Record(self.settings.state, self.settings.retention_days).slept(_wall(begun)) > 0
 
     @activity.defn(name="flow_end")
     async def flow_end(self, inp: FlowStepInput) -> FlowStepResult:
@@ -454,7 +454,7 @@ class FlowActivities:
             slept = inp.lost and self._slept_through(inp)
             if slept:
                 result, cause = "interrupted", ""
-            elif inp.lost and not sleeps.Record(self.settings.state).known:
+            elif inp.lost and not sleeps.Record(self.settings.state, self.settings.retention_days).known:
                 problem = f"{problem}\n(whether the machine slept through it is unknown: this OS keeps no record of sleep)"
             with merged(inp.ref, inp.run_id) as project:
                 try:

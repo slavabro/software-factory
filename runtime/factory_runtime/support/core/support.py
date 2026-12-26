@@ -25,6 +25,7 @@ class Facts:
     ended: frozenset[tuple[int, str]] = frozenset()  # (case, run or watch): that support run, or what it watches, ended
     gone: frozenset[int] = frozenset()  # what the case is about exists no more
     busy: frozenset[int] = frozenset()  # an open run owns the work the case is about
+    starting: frozenset[int] = frozenset()  # the run started for its wake (model.wake_key) still goes on, or can't be read
 
     @staticmethod
     def read_for(case: Case) -> str:
@@ -214,9 +215,8 @@ class Support:
                 self.log.move(case.id, lambda c: model.expired(c, facts.has_ended(c), ticket, now, self.policy)
                               if Facts.read_for(c) == Facts.read_for(case) else None)
         wakes = []
-        for case in model.wakeable(self.log.cases(project), facts.busy, now, self.policy) if start else ():
-            woke = self.log.move(case.id, lambda c: model.woken(c, now))
+        for case in model.wakeable(self.log.cases(project), facts.busy, facts.starting, self.policy) if start else ():
+            woke = self.log.move(case.id, lambda c: model.woken(c, now, facts.starting))
             if woke is not None:
-                opened = "".join(ch for ch in woke.opened if ch.isdigit())
-                wakes.append(Wake(woke, self._next(woke).what, f"support-{woke.id}-{opened}-{woke.wakes}"))
+                wakes.append(Wake(woke, self._next(woke).what, model.wake_key(woke)))
         return wakes

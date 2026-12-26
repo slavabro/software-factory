@@ -63,22 +63,30 @@ def serving(cfg: config_mod.Config, log: Path, clock: Callable[[], float] = time
         process = subprocess.Popen(cfg.look.serve, shell=True, cwd=cfg.root, env=env, stdout=out, stderr=subprocess.STDOUT,
                                    start_new_session=True)
     base = f"http://127.0.0.1:{port}"
-    deadline = clock() + cfg.look.start_seconds
+    bound = runner.liveness_bound()
+    heard = {"size": -1, "at": clock()}  # its output is its sign of life while it starts
 
     def answered() -> bool:
-        """Whether the app answers its ready path; NotLooked once it has exited. No event says an app listens, so it
-        is asked at the pace of such answers (hostos.until), each ask given what is left of `start_seconds`."""
+        """Whether the app answers its ready path; NotLooked once it has exited, or once it has neither answered nor
+        written anything for the liveness bound (stuck). No event says an app listens, so it is asked at the pace of
+        such answers (hostos.until); a slow start that keeps saying something is waited for."""
         if process.poll() is not None:
             raise NotLooked(f"the app exited ({process.returncode}) before it answered; its output is in {log.name}")
-        left = deadline - clock()
+        size = log.stat().st_size if log.exists() else 0
+        if size != heard["size"]:
+            heard["size"], heard["at"] = size, clock()
         try:
-            return left > 0 and request(base + cfg.look.ready, left).status < HTTPStatus.INTERNAL_SERVER_ERROR
+            if request(base + cfg.look.ready, bound).status < HTTPStatus.INTERNAL_SERVER_ERROR:
+                return True
         except OSError:
-            return False
+            pass
+        if clock() - heard["at"] >= bound:
+            raise NotLooked(f"the app neither answered {cfg.look.ready} nor wrote anything for {bound:g} s (the "
+                            f"liveness bound): stuck; its output is in {log.name}")
+        return False
 
     try:
-        if not hostos.until(deadline, answered, clock, sleep):
-            raise NotLooked(f"the app did not answer {cfg.look.ready} in {cfg.look.start_seconds} s; its output is in {log.name}")
+        hostos.until(None, answered, clock, sleep)
         yield base
     finally:
         runner.stop_group(process)  # the project's app: the engine's stop_grace, as any work it stops

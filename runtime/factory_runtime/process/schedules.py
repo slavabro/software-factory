@@ -17,7 +17,6 @@ from temporalio.api.common.v1 import Payload
 from temporalio.client import (
     Client,
     Schedule,
-    ScheduleActionExecutionStartWorkflow,
     ScheduleActionStartWorkflow,
     ScheduleAlreadyRunningError,
     ScheduleCalendarSpec,
@@ -225,7 +224,7 @@ class ScheduleView:
 
 @dataclasses.dataclass(frozen=True)
 class ScheduleRun:
-    """One recent run of a schedule; `status` is None when the run could not be described."""
+    """One run of a schedule, as Temporal's visibility lists it: its own status and times."""
 
     workflow_id: str
     run_id: str
@@ -399,12 +398,11 @@ class ScheduleManager:
         desc = await handle.describe()
         return await self._view(schedule_id, desc)
 
-    async def get_schedule_runs(self, schedule_id: str, limit: int | None = None) -> list[ScheduleRun]:
-        """The newest `limit` runs (default `settings.runs_limit`), newest first, each with its real status and
-        close time. Raises ValueError when the schedule is missing or cannot be described."""
-        if limit is None:
-            limit = self.settings.runs_limit
-
+    async def get_schedule_runs(self, schedule_id: str) -> list[ScheduleRun]:
+        """The schedule's runs, newest first, back to and including its last success: what says whether it works now,
+        by Temporal's own status, with no count. With no success yet, every run Temporal still holds (its retention
+        bounds them). Paged from Temporal's visibility. Raises ValueError when the schedule is missing or cannot be
+        described."""
         try:
             handle = self.client.get_schedule_handle(schedule_id)
             desc = await handle.describe()
@@ -416,28 +414,15 @@ class ScheduleManager:
             logger.error(f"Failed to get schedule handle or describe for {schedule_id}: {e}", exc_info=True)
             raise ValueError(f"Schedule {schedule_id} not accessible: {e}")
 
+        del desc  # described only to tell a missing schedule from one with no runs
+        quoted = "'" + schedule_id.replace("\\", "\\\\").replace("'", "\\'") + "'"
         runs = []
-        # recent_actions is oldest first: take the newest `limit`
-        for action in desc.info.recent_actions[-limit:]:
-            started = action.action
-            if not isinstance(started, ScheduleActionExecutionStartWorkflow):
-                continue
-            workflow_id = started.workflow_id
-            run_id = started.first_execution_run_id
-
-            status: WorkflowExecutionStatus | None = None
-            completed_at = None
-            try:
-                workflow_desc = await self.client.get_workflow_handle(workflow_id, run_id=run_id).describe()
-                status = workflow_desc.status
-                completed_at = workflow_desc.close_time
-            except Exception as e:
-                logger.debug(f"Could not describe run {workflow_id}/{run_id}: {e}")
-
-            runs.append(ScheduleRun(workflow_id, run_id, action.started_at, status, completed_at))
-
-        runs.sort(key=lambda r: r.started_at, reverse=True)
-        return runs[:limit]
+        # Temporal lists the running first, then the closed newest first (its visibility order)
+        async for wf in self.client.list_workflows(f"TemporalScheduledById = {quoted}"):
+            runs.append(ScheduleRun(wf.id, wf.run_id, wf.start_time, wf.status, wf.close_time))
+            if wf.status == WorkflowExecutionStatus.COMPLETED:
+                break
+        return runs
 
     # === Change ===
 

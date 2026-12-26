@@ -25,7 +25,7 @@ class RecordTest(unittest.TestCase):
         self.state = Path(state.name)
 
     def test_a_sleep_is_kept_once_whoever_reads_it_and_with_why_a_hold_may_not_have_held_it(self) -> None:
-        one, two = sleeps.Record(self.state), sleeps.Record(self.state)  # two workers on one machine
+        one, two = sleeps.Record(self.state, 30), sleeps.Record(self.state, 30)  # two workers on one machine
         self.assertIsNone(one.tick())
         now = time.time()
         isolation.slept(now - 600, now - 60)
@@ -37,7 +37,7 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(len(self.state.joinpath(sleeps.NAME).read_text().splitlines()), 1)
 
     def test_what_slept_between_two_times_is_read_after_the_os_is_read_again(self) -> None:
-        record, now = sleeps.Record(self.state), time.time()
+        record, now = sleeps.Record(self.state, 30), time.time()
         start = now - 3600
         isolation.slept(now - 600, now - 60)  # not yet read by anyone: the reader reads it first
         self.assertAlmostEqual(record.slept(start, now), 540, places=3)
@@ -46,7 +46,7 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(record.between(now - 7200, now - 3600), [])
 
     def test_where_the_os_keeps_only_a_count_the_sleep_lies_between_two_readings(self) -> None:
-        record = sleeps.Record(self.state)
+        record = sleeps.Record(self.state, 30)
         with mock.patch.object(hostos, "last_sleep", return_value=hostos.LastSleep("boot:1")), \
                 mock.patch.object(sleeps.time, "time", return_value=1000.0):
             self.assertIsNotNone(record.tick())  # the first reading: when it began is not known, so at the reading
@@ -56,7 +56,7 @@ class RecordTest(unittest.TestCase):
         self.assertEqual((seen.began, seen.ended), (1000.0, 2000.0))
 
     def test_an_os_with_no_record_says_whether_it_slept_is_unknown_and_nothing_is_guessed(self) -> None:
-        record = sleeps.Record(self.state)
+        record = sleeps.Record(self.state, 30)
         with mock.patch.object(hostos, "knows_sleep", return_value=False), \
                 mock.patch.object(hostos, "last_sleep", return_value=None):
             self.assertFalse(record.known)
@@ -64,12 +64,23 @@ class RecordTest(unittest.TestCase):
         self.assertFalse(self.state.joinpath(sleeps.NAME).exists())
 
     def test_a_line_cut_short_leaves_the_others_standing(self) -> None:
-        record, now = sleeps.Record(self.state), time.time()
+        record, now = sleeps.Record(self.state, 30), time.time()
         isolation.slept(now - 600, now - 60)
         record.tick()
         with open(self.state / sleeps.NAME, "a") as out:
             out.write('{"mark": "half')
         self.assertAlmostEqual(record.slept(now - 3600, now), 540, places=3)
+
+
+    def test_a_sleep_older_than_the_retention_is_let_go_when_the_next_is_written(self) -> None:
+        record, now = sleeps.Record(self.state, 30), time.time()
+        day = 86400
+        isolation.slept(now - 40 * day, now - 40 * day + 60)
+        record.tick()
+        isolation.slept(now - 10 * day, now - 10 * day + 60)
+        record.tick()
+        self.assertEqual(len(self.state.joinpath(sleeps.NAME).read_text().splitlines()), 1)  # only the newer one
+        self.assertAlmostEqual(record.slept(now - 11 * day, now), 60, places=3)
 
 
 class NoEvidenceOfItsOwnTest(unittest.TestCase):

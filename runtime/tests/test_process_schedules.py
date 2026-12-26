@@ -696,73 +696,57 @@ class CreateScheduleTest(FakeProcess, unittest.IsolatedAsyncioTestCase):
 
 
 class _RunsClient:
-    """A schedule with recent actions whose executions describe as given."""
+    """A schedule whose runs Temporal's visibility lists as given (its order: running first, then newest closed)."""
 
     def __init__(self, executions):
-        # executions: list of (workflow_id, WorkflowExecutionStatus | None | Exception, close_time)
-        self._executions = {wf: (status, close) for wf, status, close in executions}
+        # executions: list of (workflow_id, WorkflowExecutionStatus, close_time), in visibility order
         started = datetime(2026, 10, 1, tzinfo=timezone.utc)
-        actions = [
-            SimpleNamespace(
-                started_at=started + timedelta(hours=i),
-                action=ScheduleActionExecutionStartWorkflow(workflow_id=wf, first_execution_run_id=f"run-{wf}"),
-            )
-            for i, (wf, _, _) in enumerate(executions)
+        self._runs = [
+            SimpleNamespace(id=wf, run_id=f"run-{wf}", start_time=started - timedelta(hours=i), status=status,
+                            close_time=close)
+            for i, (wf, status, close) in enumerate(executions)
         ]
-        self._desc = SimpleNamespace(info=SimpleNamespace(recent_actions=actions))
+        self.queries: list[str] = []
+        self.read = 0
 
     def get_schedule_handle(self, schedule_id):
-        desc = self._desc
-
         class _H:
             async def describe(self):
-                return desc
+                return SimpleNamespace(info=SimpleNamespace(recent_actions=[]))
 
         return _H()
 
-    def get_workflow_handle(self, workflow_id, run_id=None):
-        status, close = self._executions[workflow_id]
-
-        class _W:
-            async def describe(self):
-                if isinstance(status, Exception):
-                    raise status
-                return SimpleNamespace(status=status, close_time=close)
-
-        return _W()
+    async def list_workflows(self, query):
+        self.queries.append(query)
+        for wf in self._runs:
+            self.read += 1
+            yield wf
 
 
 class ScheduleRunsTest(unittest.IsolatedAsyncioTestCase):
-    async def test_runs_carry_real_status_and_close_time(self):
+    async def test_runs_go_back_to_the_last_success_by_temporal_status_and_no_further(self):
         closed = datetime(2026, 10, 1, 0, 5, tzinfo=timezone.utc)
         client = _RunsClient(
             [
-                ("ok", WorkflowExecutionStatus.COMPLETED, closed),
-                ("bad", WorkflowExecutionStatus.FAILED, closed),
                 ("live", WorkflowExecutionStatus.RUNNING, None),
-                ("gone", RuntimeError("describe failed"), None),
+                ("bad", WorkflowExecutionStatus.FAILED, closed),
+                ("ok", WorkflowExecutionStatus.COMPLETED, closed),
+                ("older", WorkflowExecutionStatus.FAILED, closed),
             ]
         )
-        runs = await ScheduleManager(client, SETTINGS, TEMPORAL).get_schedule_runs("s", limit=10)
-        by_id = {r.workflow_id: r for r in runs}
-        self.assertEqual(by_id["ok"].status, WorkflowExecutionStatus.COMPLETED)
-        self.assertEqual(by_id["ok"].completed_at, closed)
-        self.assertEqual(by_id["ok"].run_id, "run-ok")
-        self.assertEqual(by_id["bad"].status, WorkflowExecutionStatus.FAILED)
-        self.assertEqual(by_id["live"].status, WorkflowExecutionStatus.RUNNING)
-        self.assertIsNone(by_id["live"].completed_at)
-        # An unreadable run is not reported as a success
-        self.assertIsNone(by_id["gone"].status)
-        # Newest first
-        self.assertEqual([r.workflow_id for r in runs], ["gone", "live", "bad", "ok"])
+        runs = await ScheduleManager(client, SETTINGS, TEMPORAL).get_schedule_runs("s'1")
+        self.assertEqual([(r.workflow_id, r.status) for r in runs],
+                         [("live", WorkflowExecutionStatus.RUNNING), ("bad", WorkflowExecutionStatus.FAILED),
+                          ("ok", WorkflowExecutionStatus.COMPLETED)])
+        self.assertEqual((runs[2].run_id, runs[2].completed_at), ("run-ok", closed))
+        self.assertIsNone(runs[0].completed_at)
+        self.assertEqual(client.read, 3)  # what is past the last success is never read
+        self.assertEqual(client.queries, ["TemporalScheduledById = 's\\'1'"])
 
-    async def test_limit_takes_the_newest(self):
-        client = _RunsClient([(f"w{i}", WorkflowExecutionStatus.COMPLETED, None) for i in range(5)])
-        runs = await ScheduleManager(client, SETTINGS, TEMPORAL).get_schedule_runs("s", limit=2)
-        self.assertEqual([r.workflow_id for r in runs], ["w4", "w3"])
-        settings = settings_for(project_root=Path("/nonexistent"), runs_limit=3)
-        runs = await ScheduleManager(client, settings, TEMPORAL).get_schedule_runs("s")
-        self.assertEqual(len(runs), 3)
+    async def test_with_no_success_every_run_temporal_holds_is_listed_with_no_count(self):
+        client = _RunsClient([(f"w{i}", WorkflowExecutionStatus.FAILED, None) for i in range(40)])
+        runs = await ScheduleManager(client, SETTINGS, TEMPORAL).get_schedule_runs("s")
+        self.assertEqual(len(runs), 40)
 
     async def test_missing_schedule_is_a_value_error(self):
         class _Missing:

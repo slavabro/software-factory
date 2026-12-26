@@ -45,8 +45,9 @@ class Sleep:
 
 
 class Record:
-    def __init__(self, state: Path) -> None:
+    def __init__(self, state: Path, retention_days: int) -> None:
         self.path = Path(state) / NAME
+        self.retention = retention_days * 86400  # a sleep is read only for a run Temporal still keeps: no longer kept
         self._seen_at: float | None = None  # this reader's last reading
         self._last: str | None = None  # the mark it last saw (or wrote)
 
@@ -70,12 +71,38 @@ class Record:
             ended = last.ended if last.ended is not None else now
             sleep = Sleep(last.mark, began, ended, process.sleeps_anyway())
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.path, "a") as out:
-                out.write(json.dumps({"mark": sleep.mark, "began": sleep.began, "ended": sleep.ended,
-                                      "awake_at": seen_at, "power": sleep.power}) + "\n")
-                out.flush()
-                os.fsync(out.fileno())
+            line = json.dumps({"mark": sleep.mark, "began": sleep.began, "ended": sleep.ended, "awake_at": seen_at,
+                               "power": sleep.power}) + "\n"
+            kept = self._kept(now)
+            if kept is None:
+                with open(self.path, "a") as out:
+                    out.write(line)
+                    out.flush()
+                    os.fsync(out.fileno())
+            else:  # a sleep older than the retention is let go as the new one is written: the file stays that long
+                part = self.path.with_name(self.path.name + ".part")
+                with open(part, "w") as out:
+                    out.writelines([*kept, line])
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(part, self.path)
         return sleep
+
+    def _kept(self, now: float) -> list[str] | None:
+        """The record's lines without the sleeps that ended before the retention; None when none is that old."""
+        try:
+            lines = self.path.read_text().splitlines(keepends=True)
+        except OSError:
+            return None
+        cutoff, kept = now - self.retention, []
+        for line in lines:
+            try:
+                if float(json.loads(line)["ended"]) < cutoff:
+                    continue
+            except (ValueError, KeyError, TypeError):
+                continue  # a line cut short by a crash: dropped with the rewrite
+            kept.append(line if line.endswith("\n") else line + "\n")
+        return None if len(kept) == len(lines) else kept
 
     def between(self, start: float, end: float | None = None) -> list[Sleep]:
         """The sleeps that overlap [start, end] (end: now), read after the OS's record is read again."""

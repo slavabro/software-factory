@@ -211,7 +211,6 @@ ignore = []                   # globs of session working dirs and file paths lef
 poll_commands = ["gh pr checks", "gh run view", "gh run watch", "gh run list", "gh pr view", "docker ps"]
 corrections = []              # regexes for a prompt that corrects the agent; empty = the built-in patterns
 expensive_models = ["*opus*"] # model globs that count as top tier for runtime jobs
-max_tasks = 5                 # tasks or PRs one run files
 
 [ci]                          # the repo's CI and where it runs (docs/factory-ci.md); without it: shown, never moved
 provider = "github-actions"   # the CI system
@@ -584,11 +583,12 @@ the app starts and what a look takes when the design does not say:
 ```toml
 [look]
 serve = "npm run preview -- --port $PORT"   # a shell command serving this checkout's app on $PORT; empty: none to look at
-ready = "/"            # the path that answers (status below 500) once the app is up
-start_seconds = 60     # how long the app may take to answer (whole seconds, at least 1)
+ready = "/"            # the path that answers (status below 500) once the app is up: waited for until it does, the
+                       # app exits, or it neither answers nor writes output for the liveness bound (stuck)
 widths = [1280, 390]   # the viewport widths a look takes unless the design names its own (whole px, at least 1)
 schemes = ["light", "dark"]
-settle_ms = 700        # the pause after load, so a sliding panel has stopped (whole ms, 0 or more)
+settle_ms = 0          # an extra pause once the page settled (fonts loaded, finite animations ended), for motion a
+                       # script drives with no event (whole ms, 0 or more)
 browser = ""           # a path or command, when the machine's usual Chrome-family browser is not the one to use
 ```
 

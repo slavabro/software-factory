@@ -21,6 +21,7 @@ from factory_runtime.support.core import evidence, model
 from factory_runtime.support.core.operations import ALWAYS, TRIAGE, WORLD, Operation, Outcome, applies, known, mode
 from factory_runtime.support.core.policy import ASK, AUTO, OFF, Policy
 from factory_runtime.support.core.signals import Kind, events, read, stamp
+from factory_runtime.support.core.support import Facts
 from factory_runtime.support.testing import fakes
 from factory_runtime.support.testing.cases import (
     LAMP, NOW, PROJECT, RELIGHT, CaseLogCases, NotifierCases, OperatorCases, SupportCases, TicketCases,
@@ -169,26 +170,32 @@ class CaseRules(unittest.TestCase):
         self.assertIsNone(model.expired(plain, False, "", NOW + 29 * MINUTE, POLICY))
         self.assertEqual(model.expired(plain, False, "", NOW + 30 * MINUTE, POLICY).state, model.DUE)
         watched = model.waits(mine, "r1", model.VERIFY, NOW, POLICY, watch="run/x", awaits="the run to end")
-        self.assertIsNone(model.expired(watched, False, "", NOW + 24 * HOUR, POLICY))
+        self.assertEqual(watched.until, "")  # watched until what it watches ends: no limit of time
+        self.assertIsNone(model.expired(watched, False, "", NOW + 365 * 24 * HOUR, POLICY))
         grace = model.expired(watched, True, "", NOW + HOUR, POLICY)
         self.assertEqual((grace.state, grace.watch, grace.until), (model.WAITING, "", stamp(NOW + HOUR + 30 * MINUTE)))
-        self.assertEqual(model.expired(watched, False, "", NOW + model.WATCH_LIMIT, POLICY).state, model.DUE)
+        self.assertEqual(model.expired(grace, False, "", NOW + HOUR + 30 * MINUTE, POLICY).state, model.DUE)
 
     def test_a_fix_is_judged_by_the_causes_next_occurrence(self):
         fix = case(state=model.WAITING, waiting_on=model.FIX, recurs="the next run", task="T-1")
         self.assertIsNone(model.expired(fix, False, "open", NOW, POLICY))
         done = model.expired(fix, False, "done", NOW, POLICY)
-        self.assertEqual((done.waiting_on, done.watch, done.awaits), (model.VERIFY, model.NEXT, "the next run"))
+        self.assertEqual((done.waiting_on, done.watch, done.awaits, done.until), (model.VERIFY, model.NEXT, "the next run", ""))
+        once = model.expired(replace(fix, recurs=""), False, "done", NOW, POLICY)  # one-off: the policy's minutes
+        self.assertEqual((once.watch, once.until), ("", stamp(NOW + 30 * MINUTE)))
         self.assertEqual(model.expired(fix, False, "dropped", NOW, POLICY).closed_why, model.DISMISSED)
 
-    def test_a_persons_wait_ends_only_when_its_run_did(self):
+    def test_a_persons_wait_ends_only_by_state_never_by_time(self):
         asked = case(state=model.WAITING, waiting_on=model.PERSON, run="r", since=stamp(NOW))
-        later = NOW + model.ASK_AGAIN
-        self.assertIsNone(model.expired(asked, True, "", later - MINUTE, POLICY))
-        self.assertIsNone(model.expired(asked, False, "", later, POLICY))
-        self.assertEqual(model.expired(asked, True, "", later, POLICY).state, model.DUE)
-        self.assertEqual(model.expired(replace(asked, stopped="no flow"), False, "", later, POLICY).state, model.DUE)
-        self.assertEqual([model.question_is_old(asked, t) for t in (later - MINUTE, later)], [False, True])
+        later = NOW + 365 * 24 * HOUR
+        self.assertIsNone(model.expired(asked, False, "", later, POLICY))  # its question is open: it stays theirs
+        self.assertEqual(model.expired(asked, True, "", NOW, POLICY).state, model.DUE)  # its run ended with no answer
+        stopped = replace(asked, stopped="no flow")
+        self.assertIsNone(model.expired(stopped, True, "", later, POLICY))  # a person's until closed or it happens again
+        again, what = model.take(stopped, None, "", signal(at=NOW + HOUR), PROJECT, NOW + HOUR, POLICY)
+        self.assertEqual((what, again.state, again.stopped), ("joined", model.DUE, "no flow"))
+        old, _ = model.take(stopped, None, "", signal(at=NOW - HOUR), PROJECT, NOW + HOUR, POLICY)
+        self.assertEqual(old.state, model.WAITING)  # seen before it stopped: nothing new
 
     def take(self, last, sig, now, cleared=""):
         return model.take(None, last, cleared, sig, PROJECT, now, POLICY)
@@ -211,13 +218,14 @@ class CaseRules(unittest.TestCase):
 
     def test_capacity_counts_what_is_handled_and_what_was_just_woken(self):
         a, b, c = (case(id=i, updated=stamp(NOW + i * MINUTE)) for i in (1, 2, 3))
-        ids = lambda *cases, busy=(), n=1: [x.id for x in model.wakeable(cases, busy, NOW + HOUR, Policy(max_handling=n))]  # noqa: E731
+        ids = lambda *cases, busy=(), starting=(), n=1: [  # noqa: E731
+            x.id for x in model.wakeable(cases, busy, starting, Policy(max_handling=n))]
         self.assertEqual(ids(c, b, a), [1])
         self.assertEqual(ids(c, b, a, n=2), [1, 2])
         self.assertEqual(ids(c, b, a, busy={1}), [2])
         self.assertEqual(ids(b, replace(a, state=model.HANDLING)), [])
-        self.assertEqual(ids(b, replace(a, woken=stamp(NOW + HOUR - MINUTE))), [])
-        self.assertEqual(ids(b, replace(a, woken=stamp(NOW))), [1])  # its lease ran out
+        self.assertEqual(ids(b, replace(a, woken=stamp(NOW)), starting={1}), [])  # the run started for it goes on
+        self.assertEqual(ids(b, replace(a, woken=stamp(NOW))), [1])  # that run ended and never claimed it
 
     def test_the_words_for_each_state(self):
         hm = lambda iso: iso[11:16]  # noqa: E731
@@ -229,9 +237,9 @@ class CaseRules(unittest.TestCase):
             (case(), {}, "next in line"), (case(), {"busy": True}, "waits: an open run is on it"),
             (case(), {"spend": False}, "waits: the spend switch is off"),
             (replace(waits, waiting_on=model.FIX, task="T-1"), {}, "waits for the fix, task T-1"),
-            (person, {"asking": True}, "waits for you"), (person, {}, "your answer did not come; asked again after 13:31"),
+            (person, {"asking": True}, "waits for you"), (person, {}, "its question ended with no answer; asked again"),
             (person, {"running": True}, "being handled"),
-            (replace(person, stopped="no flow"), {}, "stopped: no flow; tried again after 13:31"),
+            (replace(person, stopped="no flow"), {}, "stopped: no flow; tried again when it happens again"),
             (replace(waits, waiting_on=model.VERIFY), {}, "checking it holds until 14:01"),
             (replace(waits, waiting_on=model.VERIFY, watch="run/x", awaits="the run to end"), {}, "waits for the run to end"),
         ):
@@ -453,9 +461,10 @@ class Department(unittest.TestCase):
                                                                                     "body": "solder it", "kind": "bug"}})
         task = c.case(case.id).task
         c.tickets.filed[task]["status"] = "done"
-        c.wakes()  # the fix is done: it is checked
-        c.tick(model.WATCH_LIMIT)
-        wake = c.only(c.wakes(), model.QUESTION)  # it did not hold
+        c.wakes()  # the fix is done: it is checked at the cause's next run
+        c.wakes(Facts(ended=frozenset({(case.id, model.NEXT)})))  # that run ended: the grace for its clear
+        c.tick(dt.timedelta(minutes=c.support.policy.verify_minutes))
+        wake = c.only(c.wakes(), model.QUESTION)  # no clear came: it did not hold
         c.support.open(case.id, wake.key, wake.step, c.tick())
         asked = c.support.ask(case.id, wake.key, c.tick())
         self.assertEqual(asked.tried, ("one diagnosis", f"the fix filed as task {task}: done, and the trouble came back"))

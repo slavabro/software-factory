@@ -353,18 +353,19 @@ def whole_filters(f: Any) -> Any:
 
 
 def _windows(c: Card, now: dt.datetime) -> tuple[str, ...]:
-    """The done windows a task shows in (board.Filters `days`): every one while it is open, else those it closed in;
-    `all` holds every task."""
-    every = (*(str(d) for d in ui_list.WINDOWS), ui_list.ALL)
+    """The done windows a task shows in (board.Filters `days`): every one while it is open, else those it closed in,
+    and the open work's when it is (Card.current); `all` holds every task."""
+    every = (factory_board.CURRENT, *(str(d) for d in ui_list.WINDOWS), ui_list.ALL)
     if c.column not in ("done", "dropped"):
         return every
+    mine = (factory_board.CURRENT,) if c.current else ()
     try:
         closed = dt.datetime.fromisoformat((c.task.closed or c.task.updated).replace("Z", "+00:00"))
     except ValueError:
         return every
     if closed.tzinfo is None:
         closed = closed.replace(tzinfo=dt.timezone.utc)
-    return (*(str(d) for d in ui_list.WINDOWS if closed >= now - dt.timedelta(days=d)), ui_list.ALL)
+    return (*mine, *(str(d) for d in ui_list.WINDOWS if closed >= now - dt.timedelta(days=d)), ui_list.ALL)
 
 
 def backlog_list(b: Board, project_id: str, now: dt.datetime | None = None) -> ui_list.Spec[Card]:
@@ -391,9 +392,10 @@ def backlog_list(b: Board, project_id: str, now: dt.datetime | None = None) -> u
             "has_pr": lambda c: bool(c.open_prs)}
     facets += [ui_list.Facet(key, label, [ui_list.Choice("1", "Yes")],
                              lambda c, key=key: ("1",) if test[key](c) else ()) for key, label in FLAGS]
-    facets.append(ui_list.Facet("days", "Done, dropped", [*(ui_list.Choice(str(d), f"in the last {d} days")
+    facets.append(ui_list.Facet("days", "Done, dropped", [ui_list.Choice(factory_board.CURRENT, "of the open work"),
+                                                          *(ui_list.Choice(str(d), f"in the last {d} days")
                                                             for d in ui_list.WINDOWS), ui_list.Choice(ui_list.ALL, "ever")],
-                                lambda c: _windows(c, now), default=str(factory_board.DONE_DAYS)))
+                                lambda c: _windows(c, now), default=factory_board.CURRENT))
     lanes = [ui_list.Grouping(v, str(t), None if v == "none" else lambda c: ui_list.Band(0, c.lane, c.lane))
              for v, t in b.options["lanes"] if f.view == "board" or v == f.lanes]
     return ui_list.Spec(backlog_url(project_id, scope), name=lambda c: f"{c.task.key} {c.task.title}",

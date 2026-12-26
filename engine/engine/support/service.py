@@ -262,6 +262,23 @@ async def _support_run_over(client: Client, run_id: str, waiting: frozenset[str]
     return run.id not in waiting and await _alive(client, run) is False
 
 
+async def _wake_goes_on(client: Client, repo: Path, cfg: Any, case: model.Case) -> bool:
+    """Whether the run started for the case's latest wake (model.wake_key, under either of its kind's support flows)
+    still goes on by Temporal's status; not known (Temporal can't be asked) counts as going on."""
+    key = model.wake_key(case)
+    for triage in (False, True):
+        ref = FlowRef(repo=str(repo), project_id=cfg.project, process=cfg.support.flow(case.kind, triage=triage))
+        try:
+            described = await client.get_workflow_handle(f"{ref.workflow_prefix}/{key}").describe()
+        except RPCError as e:
+            if e.status == RPCStatusCode.NOT_FOUND:
+                continue
+            return True
+        if described.status == WorkflowExecutionStatus.RUNNING:
+            return True
+    return False
+
+
 def _after(value: str | None, since: str) -> bool:
     return bool(value) and dt.datetime.fromisoformat(str(value)) > dt.datetime.fromisoformat(since)
 
@@ -292,10 +309,13 @@ async def facts(client: Client, settings: EngineSettings, support: Support, repo
     cases = await asyncio.to_thread(support.log.cases, cfg.project)
     ended: set[tuple[int, str]] = set()  # (case, the run or watch it was read for)
     waiting = await asyncio.to_thread(ops.waiting_ids, settings) if cases else frozenset()
+    starting: set[int] = set()  # the run started for its wake goes on, or can't be read: it is not woken again
     for case in cases:
         if case.run and (case.state == model.HANDLING or case.state == model.WAITING and case.waiting_on == model.PERSON):
             if await _support_run_over(client, case.run, waiting):
                 ended.add((case.id, case.run))
+        if case.state == model.DUE and case.woken and await _wake_goes_on(client, repo, cfg, case):
+            starting.add(case.id)
 
     def rest() -> Facts:
         provider = ci_providers.for_project(repo, cfg.ci)  # it keeps what it read: one read a sweep
@@ -310,7 +330,7 @@ async def facts(client: Client, settings: EngineSettings, support: Support, repo
         there = heads(repo) if on_branch else None
         gone = {c.id for c in on_branch if there is not None and c.data["branch"] not in there}
         busy = {c.id for c in on_branch if _busy(settings, c)}
-        return Facts(frozenset(ended), frozenset(gone), frozenset(busy))
+        return Facts(frozenset(ended), frozenset(gone), frozenset(busy), frozenset(starting))
 
     return await asyncio.to_thread(rest)
 
@@ -322,8 +342,8 @@ def questions(project: str) -> list[Any]:
     return [r for r in runlog.open_runs() if r.project == project and r.event == DUE and r.open_step is not None]
 
 
-async def _end_old_questions(client: Client, settings: EngineSettings, project: str, now: dt.datetime) -> list[str]:
-    """No question stays open for ever, also where support was turned off meanwhile."""
+async def _end_closed_questions(client: Client, settings: EngineSettings, project: str, now: dt.datetime) -> list[str]:
+    """A question whose case is closed or gone ends: one open stays until a person answers it, however long."""
     asking = questions(project)
     if not asking:
         return []
@@ -332,7 +352,7 @@ async def _end_old_questions(client: Client, settings: EngineSettings, project: 
         if run.id not in waiting:
             continue
         case = log.get(int(run.data.get("case", "0")))
-        if case is None or case.state == model.CLOSED or model.question_is_old(case, now):
+        if case is None or case.state == model.CLOSED:
             await ops.answer_flow(client, settings, run.id, run.open_step.step, "timeout", who="support", person=False)
             said.append(f"case {run.data.get('case')}: its question ended with no answer")
     return said
@@ -475,7 +495,7 @@ async def sweep(client: Client, settings: EngineSettings, repo: Path, now: dt.da
     """One look at a served project: end the questions nobody answered, notice the runs that stand still, let the
     rules look at every case, and start the runs they name. What it did, in words."""
     cfg = await asyncio.to_thread(config.load_committed, repo)
-    said = await _end_old_questions(client, settings, cfg.project, now)
+    said = await _end_closed_questions(client, settings, cfg.project, now)
     if not cfg.support.enabled:
         return said
     if wrong := catalog.problems(cfg.support):
