@@ -282,8 +282,11 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
 
     try:
         workflow_id = await flow_acts.start_flow(client, start, run_key, once=bool(key))
-    except (WorkflowAlreadyStartedError, RPCError) as e:
-        if isinstance(e, WorkflowAlreadyStartedError) or e.status == RPCStatusCode.ALREADY_EXISTS:
+    except WorkflowAlreadyStartedError:  # a start under a key that starts once: the caller says it (handover)
+        await forget()  # this try's folder is its own: the run that holds the key keeps the earlier try's
+        raise
+    except RPCError as e:
+        if e.status == RPCStatusCode.ALREADY_EXISTS:
             await forget()
             raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None
         if not await flow_acts.run_exists(client, start, run_key):

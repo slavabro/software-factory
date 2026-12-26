@@ -376,7 +376,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.sign_in()
             page = self.get(f"/backlog/new?project={PROJECT}")[2]
             fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page))
-            page = await self.posted(**{k: html.unescape(v) for k, v in fields.items() if k not in ("form", "open")},  # `open`: the draft form's
+            page = await self.posted(**{k: html.unescape(v) for k, v in fields.items() if k not in ("form", "open", "in.images")},  # the draft form's, not this one's
                                      **{"in.title": "One press"})
             self.assertIn("runs now. The board shows it as it moves.", page)
             [task] = tasks_store.TaskStore().tasks(PROJECT)
