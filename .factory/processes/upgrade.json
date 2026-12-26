@@ -1,5 +1,1 @@
-{
-  "name": "Upgrade",
-  "description": "Moves the repo's dependencies forward: one tested PR per run, tasks for risky upgrades.",
-  "extends": "factory:upgrade"
-}
+{"extends": "factory:upgrade"}

@@ -10,11 +10,11 @@
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `.factory/processes/upgrade.json` | Modify | Replace the copy with `{"name", "description", "extends": "factory:upgrade"}`. This is a project rules file (the SDLC folder); the task asks for exactly this change. |
+| 1 | `.factory/processes/upgrade.json` | Modify | Replace the copy with the one-line reference `{"extends": "factory:upgrade"}`. This is a project rules file (the SDLC folder); the task asks for exactly this change. |
 
 ## Technical Design
 
-The flow keeps its `name` and `description`, adds `"extends": "factory:upgrade"`, and drops `runs_in`, `triggers`, `limits` and `steps`: the shipped flow supplies them (`docs/factory-sdlc.md`, the one-line reference). The shipped flow's first trigger is the same weekly schedule (`0 6 * * 1`), so the schedule `flow-upgrade-0` (flow id plus trigger index) keeps its name and its cron. The dropped `limits.budget_usd` (10) falls back to the shipped flow's limits; the shipped flow sets none of its own here, so the engine's derived default applies (rule 10: no tuned value is copied). No agent step is added or changed.
+The file becomes exactly `{"extends": "factory:upgrade"}` and drops `name`, `description`, `runs_in`, `triggers`, `limits` and `steps`: the shipped flow supplies them (`docs/factory-sdlc.md`, the one-line reference, what `flow.attach` writes). With `extends` its only key, `flowlib.origin` reads the flow as the library's as-is, not a changed patch, and a later change to the shipped name or description reaches the project. The shipped flow's first trigger is the same weekly schedule (`0 6 * * 1`), so the schedule `flow-upgrade-0` (flow id plus trigger index) keeps its name and its cron. The dropped `limits.budget_usd` (10) falls back to the shipped flow's limits; the shipped flow sets none of its own here, so the engine's derived default applies (rule 10: no tuned value is copied). No agent step is added or changed.
 
 | Decision | Choice | Rationale |
 |---|---|---|
@@ -22,11 +22,7 @@ The flow keeps its `name` and `description`, adds `"extends": "factory:upgrade"`
 
 ```json
 // .factory/processes/upgrade.json
-{
-  "name": "Upgrade",
-  "description": "Moves the repo's dependencies forward: one tested PR per run, tasks for risky upgrades.",
-  "extends": "factory:upgrade"
-}
+{"extends": "factory:upgrade"}
 ```
 
 ## Principles
@@ -35,11 +31,11 @@ The flow keeps its `name` and `description`, adds `"extends": "factory:upgrade"`
 - principles.a-flow: the change of state stays a flow run in Temporal; only the flow's definition becomes a reference.
 - principles.generic: nothing project-specific is added; the project keeps no copy.
 - principles.root-cause: the cause is a copy that drifts; a reference removes the class.
-- principles.simple: three keys in one file, no patch.
+- principles.simple: one key in one file, no patch.
 - principles.prior-art: the same change landed in FamilyOffice#400 and the docs' one-line reference.
 - principles.scales: no per-run cost or size change.
 - principles.a-setting: the old budget is not kept; the shipped flow's limits apply (see Open Questions).
-- principles.one-owner: the shipped flow owns steps, triggers and limits.
+- principles.one-owner: the shipped flow owns name, description, steps, triggers and limits.
 - principles.one-pattern: the same `extends` form every project flow uses.
 - principles.decision-first: REVIEW.md leads with the verdict and the one decision.
 - principles.no-magic-values: no copied tuned number; the budget cap is dropped.
@@ -68,7 +64,7 @@ No new test file: a one-line config reference; the existing `sdlc check` is the 
 
 ## Acceptance Criteria
 
-- [x] `.factory/processes/upgrade.json` holds only `name`, `description` and `extends: factory:upgrade`.
+- [x] `.factory/processes/upgrade.json` holds only `extends: factory:upgrade`, so the flow reads as the library's as-is.
 - [x] `factory sdlc check` prints no warning for `upgrade.json`.
 - [x] The resolved flow's first trigger is the weekly schedule, so `flow-upgrade-0` still names it.
 

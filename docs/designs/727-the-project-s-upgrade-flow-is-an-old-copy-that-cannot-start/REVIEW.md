@@ -9,6 +9,6 @@ The project's upgrade flow was a stale one-step copy that could not start. It be
 ## Modified Files
 
 - `.factory/processes/upgrade.json`
-  Replace the copy with `{"name", "description", "extends": "factory:upgrade"}`. This is a project rules file (the SDLC folder); the task asks for exactly this change.
+  Replace the copy with the one-line reference `{"extends": "factory:upgrade"}`. This is a project rules file (the SDLC folder); the task asks for exactly this change.
 
 Totals: 0 new, 1 modified, 0 deleted
