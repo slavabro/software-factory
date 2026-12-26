@@ -27,7 +27,8 @@ What counts as a number that decides behaviour:
         second owner of the same choice;
   - in the catalog and each block's TOML: every number;
   - in a shipped flow or process: every number a step or the flow's limits give, every number in a command, and
-    every schedule it starts on."""
+    every schedule it starts on.
+Sample data a page is opened with (ILLUSTRATION, each with why) is not scanned: its numbers decide nothing."""
 
 from __future__ import annotations
 
@@ -50,7 +51,12 @@ SDLC = FACTORY / "sdlc"
 CODE = [FACTORY / "sfactory", ROOT / "engine" / "engine", ROOT / "runtime" / "factory_runtime"]
 ALLOWLIST = Path(__file__).with_name("values_allowlist")  # one file per area
 # Areas whose numbers are all gone, by file and name: neither comes back (the allowlist only shrinks)
-CLOSED = {"caps-and-views": "Caps, sizes and what a view shows"}
+CLOSED = {"caps-and-views": "Caps, sizes and what a view shows", "test-support": "Test support and sample data"}
+# Code whose numbers decide nothing the system does, each with why: not scanned
+ILLUSTRATION = {
+    "engine/engine/desk/samples.py": "the sample data a page is opened with to look at it (desk/preview.py) or test it: "
+                                     "its ages show a page's states, and no run, wait or limit reads them",
+}
 
 # Where a person's settings are declared: a field there may be a chosen value, with its reason.
 SETTINGS = [FACTORY / "sfactory" / p for p in (
@@ -293,6 +299,8 @@ def scan_code() -> list[str]:
     for top in CODE:
         for path in sorted(top.rglob("*.py")):
             rel, source = str(path.relative_to(ROOT)), path.read_text()
+            if rel in ILLUSTRATION:
+                continue
             found += scan_source(rel, source, settings=path in SETTINGS)
             found += repeated_defaults(rel, source, defaults, own=path in SETTINGS)
     return found
@@ -393,6 +401,11 @@ class Guard(unittest.TestCase):
     def test_each_settings_declaration_named_is_there(self):
         for path in SETTINGS:
             self.assertTrue(path.is_file(), path)
+
+    def test_each_illustration_is_there_and_says_why(self):
+        for rel, why in ILLUSTRATION.items():
+            self.assertTrue((ROOT / rel).is_file(), rel)
+            self.assertTrue(why.strip(), rel)
 
 
 class Recognises(unittest.TestCase):

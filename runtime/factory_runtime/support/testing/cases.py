@@ -24,7 +24,9 @@ else:
     _Cases = object
 
 NOW = dt.datetime(2026, 3, 2, 13, 31, tzinfo=dt.timezone.utc)
-MINUTE, HOUR = dt.timedelta(minutes=1), dt.timedelta(hours=1)
+MOMENT = dt.timedelta(seconds=1)  # source: signals.stamp writes whole seconds, the least that tells two times apart
+QUIET = dt.timedelta(hours=Policy().reopen_hours)  # a closed case's cause stays that case for this long (the policy's)
+SOON = QUIET - MOMENT  # later, and still within it
 PROJECT = "local/demo"
 
 # a made-up source of trouble: a lamp that goes out, for the world's reason when its data says the mains failed
@@ -55,8 +57,8 @@ class CaseLogCases(_Cases):
     def test_a_signal_opens_one_case_per_cause_and_the_same_signal_again_changes_nothing(self) -> None:
         case = self.opened()
         self.assertTrue(case.id)
-        self.assertEqual(self.log.take(PROJECT, signal(), NOW + HOUR, self.policy), (case, "duplicate"))
-        joined, what = self.log.take(PROJECT, signal(at=NOW + MINUTE), NOW + MINUTE, self.policy)
+        self.assertEqual(self.log.take(PROJECT, signal(), NOW + SOON, self.policy), (case, "duplicate"))
+        joined, what = self.log.take(PROJECT, signal(at=NOW + MOMENT), NOW + MOMENT, self.policy)
         assert joined is not None
         self.assertEqual((what, joined.id, joined.count), ("joined", case.id, 2))
         other = self.opened("b")
@@ -70,22 +72,22 @@ class CaseLogCases(_Cases):
 
     def test_a_clear_closes_and_a_raise_soon_after_reopens_the_same_case(self) -> None:
         case = self.opened()
-        closed, what = self.log.take(PROJECT, signal("lamp.lit", NOW + MINUTE), NOW + MINUTE, self.policy)
+        closed, what = self.log.take(PROJECT, signal("lamp.lit", NOW + MOMENT), NOW + MOMENT, self.policy)
         assert closed is not None
         self.assertEqual((what, closed.state, closed.closed_why), ("cleared", model.CLOSED, model.CLEARED))
         self.assertEqual(self.log.cases(PROJECT), [])
         self.assertEqual([c.id for c in self.log.cases(PROJECT, closed=True)], [case.id])
-        again, what = self.log.take(PROJECT, signal(at=NOW + HOUR), NOW + HOUR, self.policy)
+        again, what = self.log.take(PROJECT, signal(at=NOW + SOON), NOW + SOON, self.policy)
         assert again is not None
         self.assertEqual((what, again.id, again.state, again.count), ("reopened", case.id, model.DUE, 2))
 
     def test_signals_out_of_order_the_one_that_happened_later_wins(self) -> None:
-        self.assertEqual(self.log.take(PROJECT, signal("lamp.lit", NOW + MINUTE), NOW + HOUR, self.policy),
+        self.assertEqual(self.log.take(PROJECT, signal("lamp.lit", NOW + MOMENT), NOW + SOON, self.policy),
                          (None, "ignored"))  # nothing is open: when it cleared is kept all the same
-        self.assertEqual(self.log.take(PROJECT, signal(at=NOW), NOW + HOUR, self.policy), (None, "ignored"))
-        case, what = self.log.take(PROJECT, signal(at=NOW + 2 * MINUTE), NOW + HOUR, self.policy)
+        self.assertEqual(self.log.take(PROJECT, signal(at=NOW), NOW + SOON, self.policy), (None, "ignored"))
+        case, what = self.log.take(PROJECT, signal(at=NOW + 2 * MOMENT), NOW + SOON, self.policy)
         self.assertEqual(what, "opened")
-        self.assertEqual(self.log.take(PROJECT, signal("lamp.lit", NOW + MINUTE, id="late"), NOW + HOUR, self.policy),
+        self.assertEqual(self.log.take(PROJECT, signal("lamp.lit", NOW + MOMENT, id="late"), NOW + SOON, self.policy),
                          (None, "ignored"))
         assert case is not None
         self.assertEqual(self.log.get(case.id), case)
@@ -187,7 +189,7 @@ class SupportCases(_Cases):
     def department(self, operations: tuple[Operation, ...] = (RELIGHT,), policy: Policy = Policy()) -> Support:
         return Support(self.log, self.operator, self.tickets, self.notifier, operations, policy)
 
-    def tick(self, by: dt.timedelta = MINUTE) -> dt.datetime:
+    def tick(self, by: dt.timedelta = MOMENT) -> dt.datetime:
         self.now += by
         return self.now
 
@@ -278,7 +280,7 @@ class SupportCases(_Cases):
         self.support.answer(case.id, case.run, "rejected", "", self.tick())
         self.signal()
         self.assertEqual((self.case(case.id).closed_why, self.wakes()), (model.DISMISSED, []))
-        self.tick(24 * HOUR)
+        self.tick(QUIET)
         self.assertNotEqual(self.signal().id, case.id)
 
     def test_a_question_no_one_answered_is_asked_again(self) -> None:
@@ -345,9 +347,10 @@ class SupportCases(_Cases):
         self.assertEqual(self.operator.calls, [])
 
     def test_a_case_found_to_be_another_is_added_to_it(self) -> None:
-        self.support = self.department(policy=Policy(max_handling=2))
-        kept, same = self.signal(lamp="a"), self.signal(lamp="b")
-        self.signal(lamp="b")
+        lamps = ("a", "b")
+        self.support = self.department(policy=Policy(max_handling=len(lamps)))  # both handled at once
+        kept, same = (self.signal(lamp=lamp) for lamp in lamps)
+        self.signal(lamp=lamps[1])
         wake = next(w for w in self.wakes() if w.case.id == same.id)
         self.support.open(same.id, wake.key, wake.step, self.tick())
         self.support.choose(same.id, wake.key, {"next": "merged", "same_as": kept.id}, self.tick())
@@ -400,8 +403,9 @@ class SupportCases(_Cases):
         self.assertEqual(self.case(case.id).closed_why, model.GONE)
 
     def test_a_dropped_ticket_closes_the_case_and_a_done_one_is_checked(self) -> None:
-        self.support = self.department(policy=Policy(max_handling=2))
-        for lamp, status, state, on in (("a", "dropped", model.CLOSED, ""), ("b", "done", model.WAITING, model.VERIFY)):
+        tickets = (("a", "dropped", model.CLOSED, ""), ("b", "done", model.WAITING, model.VERIFY))
+        self.support = self.department(policy=Policy(max_handling=len(tickets)))  # all handled at once
+        for lamp, status, state, on in tickets:
             case = self.signal(lamp=lamp)
             self.run_for(self.only(self.wakes(), model.TRIAGE), FIX)
             self.tickets.filed[self.case(case.id).task]["status"] = status
