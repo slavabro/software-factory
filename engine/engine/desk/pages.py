@@ -2156,9 +2156,9 @@ def run_page(settings: EngineSettings, view: ops.FlowView, run: dict[str, Any], 
                    Col("Took", num=True), Col("Model"), Col("Tokens", num=True), Col("Cost", num=True),
                    Col("Result")], rows)
     lost = figures.lost_words(run.get("lost"))
-    body = ((lede(e(lost)) if lost else "") + ui.facts(facts_, grid=True) + because + why
-            + part("Steps", (run_picture(plan, run["steps"]) if plan else "") + steps,
-                   ui_detail.info(RUN_EXPLAINED.format(id=e(run["id"])))))
+    body = live_region("run", readings.every(), (lede(e(lost)) if lost else "") + ui.facts(facts_, grid=True) + because + why
+                       + part("Steps", (run_picture(plan, run["steps"]) if plan else "") + steps,
+                              ui_detail.info(RUN_EXPLAINED.format(id=e(run["id"])))))
     menu_items = []
     if run.get("executor") == "engine":  # its agent sessions' output stays where it ran, in the run's log
         menu_items.append(link("/log?" + urlencode({"run": run["id"]}), "The run’s log"))

@@ -431,10 +431,13 @@ async def cmd_task(client: Client, settings: EngineSettings, a: argparse.Namespa
               file=sys.stdout if a.json else sys.stderr)
         return 1
     if a.json:
-        print(json.dumps({"ok": True, "workflow": done.workflow_id, "flow": done.plan.flow}))
+        print(json.dumps({"ok": True, "workflow": done.workflow_id, "flow": done.plan.flow, "run": done.run,
+                          "destination": done.destination}))
     else:
         print("\n".join(plan_lines(done.plan)))
         print(f"started: {done.workflow_id}")
+        if done.destination:
+            print(f"run: {done.run} (flow {done.plan.flow}, project {done.plan.project})")
     return 0
 
 

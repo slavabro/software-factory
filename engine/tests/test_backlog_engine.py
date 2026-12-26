@@ -376,7 +376,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.sign_in()
             page = self.get(f"/backlog/new?project={PROJECT}")[2]
             fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page))
-            page = await self.posted(**{k: html.unescape(v) for k, v in fields.items() if k != "form"},
+            page = await self.posted(**{k: html.unescape(v) for k, v in fields.items() if k not in ("form", "open")},  # `open`: the draft form's
                                      **{"in.title": "One press"})
             self.assertIn("runs now. The board shows it as it moves.", page)
             [task] = tasks_store.TaskStore().tasks(PROJECT)
@@ -453,6 +453,15 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual(tasks_store.TaskStore().tasks(PROJECT), [])  # nothing is made before your yes
             # a change returns once it can be read back: the run is on record the moment it is started
             self.assertEqual([r.workflow for r in runlog.open_runs()], [first.workflow_id])
+            # the result names the run it started: the one on record for its workflow, and where a face opens next
+            [started] = runlog.open_runs()
+            self.assertEqual((first.run, first.destination),
+                             (started.id, {"kind": "run", "project": PROJECT, "flow": first.plan.flow, "run": started.id}))
+            with mock.patch.object(actions.factory_runlog, "of_workflow", return_value=None):  # not recorded yet
+                unrecorded = await actions.act(self.client, self.settings, PROJECT, "task.capture",
+                                               given={"ask": "not on record yet"})
+            self.assertEqual((unrecorded.run, unrecorded.destination), ("", None))
+            await self.client.get_workflow_handle(unrecorded.workflow_id).terminate()
             # a second draft may wait beside the first
             second = actions.plan(self.settings, PROJECT, "task.capture", given={"ask": "another"})
             self.assertEqual(second.refused, "")

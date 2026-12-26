@@ -797,7 +797,8 @@ def words_form(p: Plan, form: str, back: str) -> str:
         return f'<p class="note">Writing it in your own words isn&rsquo;t available: {e(p.refused)}</p>'
     if p.production:
         return f'<p>{link(act_url(p.project, p.action), "Write it in your own words…")}</p>'
-    send = {"project": p.project, "act": p.action, "flow": p.flow, "back": back, "form": form, "confirmed": "yes"}
+    send = {"project": p.project, "act": p.action, "flow": p.flow, "back": back, "form": form, "confirmed": "yes",
+            "open": "run"}  # the person waits on the draft: the Desk opens the run it started
     held = (' The spend switch is off: it waits until you turn it on.' if p.held_for_spend else "")
     said = (f'<p class="note">An agent drafts the task and looks for duplicates and conflicts (it spends money). '
             f'Nothing is created until you approve it in the {link("/inbox", "Inbox")}.{held}</p>')
