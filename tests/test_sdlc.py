@@ -188,6 +188,15 @@ class FactoryLayer(unittest.TestCase):
                     with self.subTest(flow=name, step=step["id"]):
                         after, where = sdlc.resolve(step, blocks[step["block"]], catalog)["after"]
                         self.assertEqual(where, "block")  # never a flow's own copy that drifts
+        # the build and Complete write it too (the checklist, the Files table when the build needs more): a table a
+        # later step can't read ended a run at scope, one CI pass from landing
+        for ref in ("factory:implement-feature", "factory:complete-feature"):
+            with self.subTest(ref):
+                self.assertEqual([h["run"] for h in blocks[ref].defaults.get("after", [])][:1], ["factory task step scope"])
+        # sync-docs also runs where no design is, so the design flow's Docs step, which edits its design, says it
+        docs = {s["id"]: s for s in sdlc.shipped("feature-delivery")["steps"]}["docs"]
+        after, _ = sdlc.resolve(docs, blocks[docs["block"]], catalog)["after"]
+        self.assertEqual([h["run"] for h in after][:2], ["factory task step scope", "factory skillcheck . --strict"])
 
     def test_feature_delivery_says_before_the_design_approval_what_will_be_looked_at(self):
         self.assertEqual(sdlc.factory_blocks()["factory:look-plan"].kind, "script")

@@ -2,3 +2,10 @@ kind = "agent"
 skill = "implement-feature"
 changes_code = true
 runs_in = ["engine", "session"]
+
+[defaults]
+# it writes the design (its checklist, and the Files table when the build needs more): the design's rules after it,
+# as after every step that writes it, so a slip goes back to the same session before scope or review reads the design
+after = [
+  { name = "the design holds: it is there, its looks and its scope are declared right, and the task's blockers are links on it", run = "factory task step scope" },
+]
