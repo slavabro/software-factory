@@ -109,7 +109,7 @@ def seen_stages() -> set[str]:
 
     found: set[str] = set()
     for path in sorted(model.reports_dir().glob("*/*.json")) if model.reports_dir().is_dir() else []:
-        if path.name.startswith("_"):  # the step times kept beside the reports are not a report
+        if path.name.startswith("_"):  # a file kept beside the reports (the step times kept there once) is no report
             continue
         report = model.read(path) or {}
         found |= {_slug(n) for n in (report.get("stages") or {}).get("items", [])}

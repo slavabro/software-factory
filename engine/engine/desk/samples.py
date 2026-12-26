@@ -19,7 +19,7 @@ from engine.desk.repos import CI, PR, RepoGitHub
 from engine.factory import ci_model, ci_settings, ci_view, ci_write, flowlib, flowstats, runlog
 from engine.factory import config as factory_config
 from engine.factory import flow as factory_flow
-from engine.factory import flowstats as factory_flowstats
+from engine.factory import limits as factory_limits
 from engine.factory import report_layout, report_page
 from engine.factory import templates as factory_templates
 from engine.factory import tasks_model, tasks_port, tasks_settings, tasks_store
@@ -611,7 +611,8 @@ def project_settings() -> str:
 
 def _figure(key: str, words: str, value: float | None, backing: int, unit: str = "hours") -> dict[str, Any]:
     """One figure as the `limits` read gives it, against the project's default limit of that key."""
-    limit, least = getattr(factory_config.Limits(), key), factory_flowstats.MIN_RUNS
+    limit = getattr(factory_config.Limits(), key)
+    least = factory_limits.least(limit) if unit == "percent" else factory_limits.MEDIAN_LEAST
     return {"key": key, "words": words, "unit": unit, "value": value, "limit": limit, "backing": backing,
             "least": least, "over": value is not None and backing >= least and value > limit}
 

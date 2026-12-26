@@ -210,8 +210,8 @@ def _suites(raw: object, path: Path | str) -> dict[str, Suite]:
         if not isinstance(setup, list) or not all(isinstance(c, str) and c.strip() for c in setup):
             raise CiSettingsError(f"{where}.setup must be a list of commands")
         numbers = {}
-        for key, low, high, default in (("budget_seconds", 10, 3600, 90), ("max_shards", 1, 32, 6)):
-            value = body.get(key, default)
+        for key, low, high in (("budget_seconds", 10, 3600), ("max_shards", 1, 32)):
+            value = body.get(key, Suite.__dataclass_fields__[key].default)  # its one owner: the declaration
             if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
                 raise CiSettingsError(f"{where}.{key} must be a whole number from {low} to {high}")
             numbers[key] = value

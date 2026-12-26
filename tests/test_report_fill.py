@@ -1,5 +1,5 @@
 """sfactory/reports/fill.py: the engine's blocks of a report, built from the run that changed, deterministically: the same events
-make the same report, and what a step is compared with was recorded as steps finished, never searched for."""
+make the same report, and what a step is compared with is the runs of its flow that started before it, read from the run store."""
 
 from __future__ import annotations
 
@@ -16,8 +16,10 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
-from sfactory import board  # noqa: E402
+from sfactory import board, runlog  # noqa: E402
+from sfactory import engine as install  # noqa: E402
 from sfactory.reports import fill, model  # noqa: E402
+from sfactory.ui import fmt  # noqa: E402
 
 T0 = dt.datetime(2026, 12, 16, 10, 0, tzinfo=dt.timezone.utc)
 INFO = board.FlowInfo("build", "Quality fix", "quality", (("Plan", ("start", "plan")), ("Build", ("build", "complete"))),
@@ -67,7 +69,7 @@ class Blocks(unittest.TestCase):
         self.assertEqual(dropped["states"][-1], {"word": "cancelled", "text": "The task is dropped"})
 
     def test_the_timeline_compares_a_step_with_its_usual_and_a_missing_usual_is_none_never_zero(self):
-        usual = {"start": 1.0, "plan": 1.2, "build": 6.0}
+        usual = {"start": fmt.Spread(0.9, 1.0, 1.1, 8), "plan": fmt.Spread(1.0, 1.2, 1.4, 8), "build": fmt.Spread(5.0, 6.0, 7.0, 8)}
         r = run([step(1, "start", 0, 1, "ok"), step(2, "plan", 1, 2.2, "ok"), step(3, "approve", 2.2, 3, "approved", person=True), step(4, "build", 3, 43, "failed")], ended=43, result="failed")
         t = blocks(r, usual.get)["timeline"]
         by = {row["step"]: row for row in t["rows"]}
@@ -80,11 +82,11 @@ class Blocks(unittest.TestCase):
         self.assertIsNone(none["rows"][0]["usual"])
         self.assertEqual(none["claim"], "1 step in 5 minutes")
 
-    def test_a_step_a_little_over_its_usual_is_not_slow(self):
+    def test_a_step_is_slow_only_past_how_far_its_own_runs_stray(self):
         r = run([step(1, "plan", 0, 3, "ok")], ended=3, result="ok")
-        self.assertEqual(blocks(r, lambda s: 1.2)["timeline"]["rows"][0]["flag"], "slow")  # 3 minutes against 1.2: more than twice and over a minute more
-        self.assertEqual(blocks(r, lambda s: 2.0)["timeline"]["rows"][0]["flag"], "")  # 3 against 2: not twice
-        self.assertEqual(blocks(r, lambda s: 1.8)["timeline"]["rows"][0]["flag"], "")  # twice, but not a minute more
+        steady, noisy = fmt.Spread(1.0, 1.2, 1.4, 8), fmt.Spread(1.0, 2.0, 3.0, 8)  # fences at 2.0 and 6.0 minutes
+        self.assertEqual(blocks(r, lambda s: steady)["timeline"]["rows"][0]["flag"], "slow")
+        self.assertEqual(blocks(r, lambda s: noisy)["timeline"]["rows"][0]["flag"], "")
 
     def test_a_retried_step_says_which_attempt_and_a_running_step_counts_to_now(self):
         r = run([step(1, "build", 0, 5, "failed"), step(2, "build", 5, None, attempt=2)])
@@ -116,50 +118,65 @@ class Blocks(unittest.TestCase):
 
 
 class Usuals(unittest.TestCase):
+    """A step's usual is read from the run store: the passed attempts of the flow's runs that started before this one,
+    as far back as the record keeps."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(Path(tmp.name) / "state")})
+        env = mock.patch.dict(os.environ, {"FACTORY_ENGINE_STATE": str(Path(tmp.name) / "state"),
+                                           "FACTORY_RUNS_DB": str(Path(tmp.name) / "runs.db")})
         env.start()
         self.addCleanup(env.stop)
-        self.usual = fill.Usual("o/p")
+        self.clock = T0
+        clock = mock.patch.object(runlog, "now", lambda: self.clock.isoformat(timespec="microseconds"))
+        clock.start()
+        self.addCleanup(clock.stop)
 
-    def passed(self, rid, minutes, name="build", person=False, result="ok"):
-        return run([step(1, name, 0, minutes, result, person=person)], ended=minutes, result="ok", rid=rid)
+    def ran(self, minutes, *, name="build", process="build", project="o/p", person=False, result="ok", days=0.0):
+        """A run of `process` that started `days` after T0, with one step that took `minutes`."""
+        self.clock = T0 + dt.timedelta(days=days)
+        r = runlog.start(project, "/x", process)
+        runlog.begin(r.id, name)
+        self.clock += dt.timedelta(minutes=minutes)
+        runlog.end(r.id, result, person=person, cause="change" if result == "failed" else "")
+        runlog.finish(r.id, "ok")
+        return runlog.get(r.id)
 
-    def test_a_usual_needs_three_earlier_steps_and_is_their_median(self):
-        for i, m in enumerate((5, 7)):
-            self.usual.record(self.passed(f"r{i}", m))
-        self.assertIsNone(self.usual.usual("build", "build"))  # two is not a usual
-        self.usual.record(self.passed("r2", 6))
-        self.assertEqual(self.usual.usual("build", "build"), 6.0)
-        self.assertIsNone(self.usual.usual("build", "plan"))
-        self.assertIsNone(self.usual.usual("other", "build"))
-
-    def test_recording_a_step_again_changes_nothing(self):
-        for _ in range(3):
-            self.usual.record(self.passed("r1", 5))
-        self.assertIsNone(self.usual.usual("build", "build"))  # one step, however often it was recorded
-        self.assertEqual(len(self.usual._read()["build"]["build"]), 1)
+    def test_a_usual_needs_four_earlier_runs_and_is_their_median(self):
+        for i, m in enumerate((5, 7, 6)):
+            self.ran(m, days=i)
+        self.assertIsNone(fill.usual_of(self.ran(9, days=3))("build"))  # three earlier is not a usual
+        later = self.ran(9, days=4)
+        self.assertEqual(fill.usual_of(later)("build").median, 6.5)  # 5, 7, 6 and 9: this run's own time is not in it
+        self.assertIsNone(fill.usual_of(later)("plan"))
 
     def test_only_a_step_that_passed_and_that_a_person_did_not_wait_on_counts(self):
         for i in range(4):
-            self.usual.record(self.passed(f"f{i}", 30, result="failed"))
-            self.usual.record(self.passed(f"p{i}", 30, person=True, result="approved"))
-        self.assertIsNone(self.usual.usual("build", "build"))
+            self.ran(30, result="failed", days=i)
+            self.ran(30, person=True, result="approved", days=i + 0.5)
+        self.assertIsNone(fill.usual_of(self.ran(1, days=5))("build"))
 
-    def test_only_the_last_twelve_are_kept(self):
-        for i in range(15):
-            self.usual.record(self.passed(f"r{i:02d}", i + 1))
-        kept = list(self.usual._read()["build"]["build"])
-        self.assertEqual((len(kept), kept[0], kept[-1]), (12, "r03:1", "r14:1"))
-        self.assertEqual(self.usual.usual("build", "build"), 9.5)
+    def test_runs_older_than_the_record_keeps_do_not_count(self):
+        kept = install.Shared().retention_days
+        for i in range(4):
+            self.ran(5, days=i)
+        self.assertIsNotNone(fill.usual_of(self.ran(5, days=kept))("build"))
+        self.assertIsNone(fill.usual_of(self.ran(5, days=kept + 4))("build"))  # the four are past the window now
 
-    def test_each_project_keeps_its_own(self):
-        for i in range(3):
-            self.usual.record(self.passed(f"r{i}", 5))
-        self.assertEqual(self.usual.usual("build", "build"), 5.0)
-        self.assertIsNone(fill.Usual("o/other").usual("build", "build"))
+    def test_each_project_and_flow_keeps_its_own(self):
+        for i in range(4):
+            self.ran(5, days=i)
+        self.assertIsNone(fill.usual_of(self.ran(5, project="o/other", days=5))("build"))
+        self.assertIsNone(fill.usual_of(self.ran(5, process="other", days=6))("build"))
+
+    def test_the_same_run_always_gets_the_same_usuals_whatever_ran_after_it(self):
+        for i in range(4):
+            self.ran(5, days=i)
+        r = self.ran(5, days=4)
+        first = fill.usual_of(r)("build")
+        self.ran(50, days=5)
+        self.assertEqual(fill.usual_of(r)("build"), first)
 
 
 if __name__ == "__main__":

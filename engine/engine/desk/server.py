@@ -521,7 +521,7 @@ class Desk:
         except Exception:  # noqa: BLE001 — a broken engine.toml is the pages' to say
             return
         self.readings.of("costs").refresh(None, lambda: ops.costs_view(settings, kept=self.usage_kept("costs", None)))
-        self.readings.of("costs").refresh(overview.SPEND_DAYS, lambda: ops.costs_view(settings, days=overview.SPEND_DAYS, kept=self.usage_kept("costs", overview.SPEND_DAYS)))
+        self.readings.of("costs").refresh(settings.retention_days, lambda: ops.costs_view(settings, days=settings.retention_days, kept=self.usage_kept("costs", settings.retention_days)))
         for _, name in ops.ci_projects(settings):
             self.readings.of("ci.snapshot").refresh(name, partial(ops.ci_snapshot, settings, name))
             self.readings.of("backlog.counts").refresh(name, partial(counted, settings, name))
@@ -531,7 +531,7 @@ class Desk:
         self.readings.of("inbox").refresh(settings.repos, partial(self._inbox_read, settings))
         self.readings.of("answered").refresh(1, lambda: ops.answered(settings, days=1))
         self.readings.of("answered").refresh(None, lambda: ops.answered(settings))
-        self.readings.of("overview.runs").refresh(settings.repos, self._runs_read)
+        self.readings.of("overview.runs").refresh(settings.repos, partial(self._runs_read, settings.retention_days))
         self.readings.of("fleet").refresh(settings.repos, partial(ops.fleet, settings))
         self.readings.of("overview.plan").refresh(settings.repos, partial(ops.deploy_plan, settings))
         self.readings.ask("flows.figures", None,  # the catalogue read behind the pages too: the start never waits
@@ -557,8 +557,8 @@ class Desk:
         return production.read(settings, self.readings, lambda project, env: self.on_engine(
             settings, lambda c: production.rollout_run(c, project, env)))
 
-    def _runs_read(self) -> list[Any]:
-        return list(runlog.started_since(overview.since_trend()))  # runlog is untyped here: its runs, as a list
+    def _runs_read(self, days: int) -> list[Any]:
+        return list(runlog.started_since(overview.since_trend(days)))  # runlog is untyped here: its runs, as a list
 
     def answered(self, settings: EngineSettings, days: int | None) -> Reading[list[dict[str, Any]]]:
         """Decisions answered, every one or those in the last `days`, kept behind the pages (`answered`): with no value
@@ -570,14 +570,14 @@ class Desk:
         live = self.live(settings)
         github = self.github.repos(self.repo_roots(live))  # not the pins: the Overview doesn't show them
         projects = [r.project for r in live.snap.repos if r.project] if live.snap else []
-        runs = self.readings.ask("overview.runs", settings.repos, self._runs_read)
+        runs = self.readings.ask("overview.runs", settings.repos, partial(self._runs_read, settings.retention_days))
         machines = self.readings.ask("fleet", settings.repos, partial(ops.fleet, settings))
         plan = self.readings.ask("overview.plan", settings.repos, partial(ops.deploy_plan, settings))
         answered = self.answered(settings, 1)
         inbox = self.inbox_reading(settings)
         return overview.Reads(  # the queue not read yet is `inbox`'s to say (overview.waits_unknown), never none
             live=live, github=github, waiting=list(inbox.value[0]) if inbox.value is not None else [], inbox=inbox,
-            glance=settings.glance,
+            glance=settings.glance, days=settings.retention_days,
             runs_read=runs, machines_read=machines, plan_read=plan, answered=answered,
             answered_today=overview.answered_today(answered.value or [], settings),
             runs=runs.value or [],
@@ -587,7 +587,7 @@ class Desk:
                    for name in projects},  # each flow's step names, read behind the page
             ci={name: self.readings.ask("ci.snapshot", name, partial(ops.ci_snapshot, settings, name))
                 for name in projects},  # the engine's projects (ops.ci_projects, without reading each repo again)
-            costs=self.readings.ask("costs", overview.SPEND_DAYS, lambda: ops.costs_view(settings, days=overview.SPEND_DAYS, kept=self.usage_kept("costs", overview.SPEND_DAYS))),
+            costs=self.readings.ask("costs", settings.retention_days, lambda: ops.costs_view(settings, days=settings.retention_days, kept=self.usage_kept("costs", settings.retention_days))),
             production=self.readings.ask("production", "all", partial(self.production_read, settings)),
             backlog={name: self.readings.ask("backlog.counts", name, partial(counted, settings, name))
                      for name in projects},
@@ -966,8 +966,8 @@ class Desk:
                     "production-resume": "Resumed.",
                     "production-retire": "Retired: nothing ships to it again; its history stays.",
                     }.get(args.get("done", ""), "")
-            costs = self.readings.ask("costs", overview.SPEND_DAYS,  # never waits for it
-                                      lambda: ops.costs_view(settings, days=overview.SPEND_DAYS, kept=self.usage_kept("costs", overview.SPEND_DAYS)))
+            costs = self.readings.ask("costs", settings.retention_days,  # never waits for it
+                                      lambda: ops.costs_view(settings, days=settings.retention_days, kept=self.usage_kept("costs", settings.retention_days)))
             started = (pages.notice("running", "Started", f"{args.get('what', '')}: {args.get('flow_name', '')} runs "
                                     "now; Running now shows where it is.") if args.get("done") == "act" else "")
             if args.get("done") == "production-settings":  # its settings.change run opens the PR: not Done

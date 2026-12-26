@@ -10,8 +10,9 @@ What a tick does, in order:
 3. re-runs the pipelines a re-run would place again (policy.rescues): jobs left queued on a target CI moved away
    from, and runs the CI system refused while CI was somewhere that can't take them.
 
-Its memory between ticks (since when each target has been down) and the moves it made live in the factory's state
-folder (`$FACTORY_ENGINE_STATE/ci/`), so the history survives restarts and the Desk shows it.
+Its memory between ticks (since when each target has been down), the jobs of the finished runs a usual is read from
+(`held_jobs`) and the moves it made live in the factory's state folder (`$FACTORY_ENGINE_STATE/ci/`), so the history
+survives restarts and the Desk shows it.
 """
 
 from __future__ import annotations
@@ -20,16 +21,18 @@ import json
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config as config_mod
-from .. import display, identity
+from .. import display, identity, locks
+from .. import engine as install
+from ..ui import fmt
 from . import policy
 from . import view as view_mod
 from . import write as write_mod
-from .model import Health, Pipeline, Snapshot, State
+from .model import Health, Job, Pipeline, Snapshot, State
 from .providers import Provider, ProviderError, for_project
 from .settings import CiSettings, CiSettingsError
 
@@ -84,6 +87,16 @@ def write_memory(name: str, data: dict) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, sort_keys=True))
     os.replace(tmp, path)
+
+
+def update_memory(name: str, change: Callable[[dict], dict]) -> dict:
+    """Changes the memory as `change` makes it of what is there now, under its lock: a tick and a view (or two) write
+    it, and neither loses what the other wrote."""
+    path = _memory_path(name)
+    with locks.held(path.with_name(path.name + ".lock")):
+        data = change(read_memory(name))
+        write_memory(name, data)
+    return data
 
 
 def record_move(name: str, entry: dict) -> None:
@@ -174,8 +187,6 @@ def _times(kept: object) -> dict[str, float]:
 
 
 def _with_jobs(provider: Provider, p: Pipeline) -> Pipeline:
-    from dataclasses import replace
-
     return replace(p, jobs=provider.jobs(p))
 
 
@@ -209,30 +220,68 @@ def snapshot(root: Path, provider: Provider | None = None, now: float | None = N
 def will_rescue(found: list, pipelines: list[Pipeline]) -> list:
     """The stuck jobs, each marked rescued only when CI control's next tick will re-run its pipeline (the newest of
     its workflow on its branch, below the attempt cap): what the Desk, `factory ci status` and a lander read."""
-    from dataclasses import replace
-
     chosen = {p.id for p in policy.rescues(found, pipelines)}
     return [replace(x, rescue=x.pipeline.id in chosen) for x in found]
 
 
-HISTORY = 10  # earlier passing runs a pipeline's usual times are read from
+HELD = "jobs"  # the memory's key for the finished runs' jobs a usual is read from (held_jobs)
 
 
-def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None) -> tuple[CiSettings, view_mod.View | None]:
-    """One pipeline's meaning (view.py), with its usual times from earlier passing runs of the same workflow on the
-    default branch; None when the CI system has no such pipeline."""
+def pipeline(root: Path, pipeline_id: str, provider: Provider | None = None,
+             now: float | None = None) -> tuple[CiSettings, view_mod.View | None]:
+    """One pipeline's meaning (view.py), with its usual times from the earlier passing runs of the same workflow on the
+    default branch, every one the record's window holds (engine.toml `retention_days`); None when the CI system has
+    no such pipeline."""
     proj = project(root)
     provider = provider or for_project(proj.root, proj.settings)
     found = provider.pipeline(pipeline_id)
     if found is None:
         return proj.settings, None
+    until = found.created if found.created is not None else (time.time() if now is None else now)
+    since = until - install.shared().retention_days * fmt.DAY
 
-    def earlier(listed: list[Pipeline]) -> list[Pipeline]:
-        return [p for p in listed if p.workflow == found.workflow and p.state is State.PASSED and p.id != found.id
-                and (p.created or 0) < (found.created or 0)][:HISTORY]
-    history = [_with_jobs(provider, p) for p in earlier(provider.pipelines_where(
-        branch=proj.default_branch, enough=lambda got: len(earlier(got)) >= HISTORY))]
+    def older(got: list[Pipeline]) -> bool:  # listed newest first: a page reaching past the window is the last
+        return any(p.created is not None and p.created < since for p in got)
+    earlier = [p for p in provider.pipelines_where(branch=proj.default_branch, enough=older)
+               if p.workflow == found.workflow and p.state is State.PASSED and p.id != found.id
+               and p.created is not None and since <= p.created < until]
+    history = held_jobs(proj.name, provider, earlier, since)
     return proj.settings, view_mod.build(_with_jobs(provider, found), proj.settings, provider.plumbing(), history)
+
+
+def held_jobs(name: str, provider: Provider, runs: list[Pipeline], since: float) -> list[Pipeline]:
+    """`runs` (finished), each with its jobs. A finished run's jobs never change, so each run's are asked of the CI
+    system once and held in the memory, keyed by the run, until the run is older than `since` (the record's window): a
+    view costs calls only for the runs it has not seen, however many the window holds. What is held is what a usual
+    reads of a job: its name, state and times."""
+    held = read_memory(name).get(HELD, {})
+    held = held if isinstance(held, dict) else {}
+    got: dict[str, dict] = {}
+    out = []
+    for p in runs:
+        jobs = _jobs_of(held.get(p.id))
+        if jobs is None:
+            jobs = tuple(provider.jobs(p))
+            got[p.id] = {"at": p.created, "jobs": [[j.name, j.state.value, j.created, j.started, j.finished]
+                                                   for j in jobs]}
+        out.append(replace(p, jobs=jobs))
+    if got:
+        def keep(m: dict) -> dict:
+            was = m.get(HELD) if isinstance(m.get(HELD), dict) else {}
+            return {**m, HELD: {k: v for k, v in {**was, **got}.items()
+                                if isinstance(v, dict) and (v.get("at") or 0) >= since}}
+        update_memory(name, keep)
+    return out
+
+
+def _jobs_of(kept: object) -> tuple[Job, ...] | None:
+    """A held run's jobs; None when it isn't held, or what is held can't be read (it is asked again)."""
+    if not isinstance(kept, dict) or not isinstance(kept.get("jobs"), list):
+        return None
+    try:
+        return tuple(Job("", str(n), State(st), c, s, f) for n, st, c, s, f in kept["jobs"])
+    except (TypeError, ValueError):
+        return None
 
 
 
@@ -264,7 +313,8 @@ def tick(root: Path, provider: Provider | None = None, now: float | None = None,
         record_move(proj.name, entry)
         report.append(f"CI now runs on {target.name} (was {current or 'not set'}): {decision.why}")
         current = target.name
-    write_memory(proj.name, {"down_since": down, "checked_at": now, "target": current, "held": r.held, "seen": r.seen})
+    update_memory(proj.name, lambda m: {**m, "down_since": down, "checked_at": now, "target": current, "held": r.held,
+                                        "seen": r.seen})
     ok, _ = routable(provider, f"origin/{proj.default_branch}")
     if not ok:
         return report  # its jobs don't follow the router: a re-run would land where it already waits
@@ -295,9 +345,8 @@ def use(root: Path, order: list[str] | None, who: str, provider: Provider | None
     checked = proj.settings.check_order(order) if order is not None else None
     before = provider.live().get("order", "")
     provider.set_order(checked)
-    memory = read_memory(proj.name)
-    if memory.get("held"):  # a person set the order: a target held as refused is tried now
-        write_memory(proj.name, {**memory, "held": {}})
+    if read_memory(proj.name).get("held"):  # a person set the order: a target held as refused is tried now
+        update_memory(proj.name, lambda m: {**m, "held": {}})
     after = ",".join(checked) if checked else ""
     if before != after:
         record_move(proj.name, {"at": _now_iso(now), "who": who, "order": after or "file",
@@ -307,8 +356,12 @@ def use(root: Path, order: list[str] | None, who: str, provider: Provider | None
     return [said, *tick(root, provider, now, who)]
 
 
+def _median(usual: fmt.Spread | None) -> float | None:
+    return usual.median if usual is not None else None
+
+
 def check_summary(c: view_mod.Check, now: float) -> dict:
-    return {"name": c.name, "proves": c.proves, "state": c.state.value, "took": c.took(now), "usual": c.usual,
+    return {"name": c.name, "proves": c.proves, "state": c.state.value, "took": c.took(now), "usual": _median(c.usual),
             "variants": [{"label": v.label, "state": v.job.state.value, "runner": v.job.runner,
                           "labels": list(v.job.labels), "waited": v.job.waited(now), "took": v.job.took(now),
                           "refused": v.job.refused} for v in c.variants]}
@@ -318,7 +371,7 @@ def view_summary(v: view_mod.View, gate: str, now: float) -> dict:
     """One pipeline's meaning as plain data (`factory ci pipeline --json`)."""
     p = v.pipeline
     return {"id": p.id, "workflow": p.workflow, "state": p.state.value, "branch": p.branch, "commit": p.commit,
-            "verdict": view_mod.verdict(v, gate, now), "took": p.took(), "usual": v.usual, "url": p.url,
+            "verdict": view_mod.verdict(v, gate, now), "took": p.took(), "usual": _median(v.usual), "url": p.url,
             "stages": [{"name": st.name, "gate": st.gate, "state": st.state.value,
                         "checks": [check_summary(c, now) for c in st.checks]} for st in v.stages],
             "suites": [{"name": r.name, "shards": r.shards, "slowest": r.slowest, "budget": r.budget, "ceiling": r.ceiling,

@@ -51,18 +51,15 @@ def cell(metric: flowstats.Metric, times: Any, link_to: str = "") -> str:
     value = metric.value(times)
     text = ui.e(number(metric, value))
     shown = _a(link_to, text) if link_to and value is not None else text
-    few = f' <span class="note">{ui.e(ui_fmt.plural(n, metric.noun))}</span>' if 0 < n < flowstats.MIN_RUNS else ""
+    few = f' <span class="note">{ui.e(ui_fmt.plural(n, metric.noun))}</span>' if 0 < n < ui_fmt.QUARTERS else ""  # fewer than a usual needs
     return shown + few
 
 
 def finding_words(times: flowstats.FlowTimes, kinds: Mapping[str, str], names: Mapping[str, str],
                   window: int | None) -> str:
-    """One plain sentence on where the time goes; says how few runs there are instead of guessing."""
+    """One plain sentence on where the time goes, and how many runs it rests on."""
     found = flowstats.finding(times, kinds)
     if found is None:
-        if times.finished < flowstats.MIN_RUNS:
-            return (f"Only {ui_fmt.plural(times.finished, 'run')} finished {ui_list.window_words(window)}; "
-                    f"{flowstats.MIN_RUNS} are needed to say where the time goes.")
         return f"No step time was recorded {ui_list.window_words(window)}."
     said = (f"{names.get(found.step, found.step)}, {KIND_WORDS.get(found.kind, 'a step')}, takes "
             f"{ui_fmt.share(found.share, 1)} of the time spent in steps over {ui_fmt.plural(found.runs, 'run')} "

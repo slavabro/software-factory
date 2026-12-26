@@ -18,6 +18,7 @@ import isolation  # noqa: F401,E402 — the user's state is never touched (tests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "factory"))
 
 from sfactory import config  # noqa: E402
+from sfactory import engine as install  # noqa: E402
 from sfactory.ci import cli, control, github, graph, policy, providers, view, write  # noqa: E402
 from sfactory.ui import fmt  # noqa: E402
 from sfactory.ci.model import Health, Job, Kind, Pipeline, Runner, Snapshot, State, queue  # noqa: E402
@@ -768,6 +769,36 @@ class ControlTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_a_finished_runs_jobs_are_asked_once_and_held_for_the_records_window(self):
+        day = 86400
+
+        def ran(pid: str, created: float) -> Pipeline:
+            return pipe(pid, jobs=[job("Tests", created=created, started=created + 2, finished=created + 42)],
+                        created=created)
+
+        class Counted(FakeProvider):
+            asked: list[str] = []
+
+            def jobs(self, p):
+                self.asked.append(p.id)
+                return super().jobs(p)
+
+        kept = install.Shared().retention_days
+        history = [ran(f"h{i}", NOW - (i + 1) * day) for i in range(4)]
+        p = Counted(settings(), {"pool": True, "hosted": True},
+                    pipelines=[ran("old", NOW - (kept + 1) * day), *history, ran("now", NOW)])
+        control.update_memory("acme/App", lambda m: {**m, control.HELD: {"gone": {"at": NOW - (kept + 2) * day,
+                                                                                  "jobs": []}}})
+        _, v = control.pipeline(Path("."), "now", p)
+        assert v is not None and v.checks()[0].usual is not None
+        self.assertEqual(sorted(p.asked), ["h0", "h1", "h2", "h3", "now"])  # the old run is past the window: unread
+        self.assertEqual(v.checks()[0].usual.median, 40)
+        control.tick(Path("."), p, NOW)  # a tick writes the memory too, and keeps what a view held
+        p.asked.clear()
+        control.pipeline(Path("."), "now", p)
+        self.assertEqual(p.asked, ["now"])  # every earlier run's jobs are held: only the run viewed is asked
+        self.assertEqual(sorted(control.read_memory("acme/App")[control.HELD]), ["h0", "h1", "h2", "h3"])  # gone: let go
+
     def test_the_first_tick_routes_to_the_first_healthy_target_and_says_why(self):
         p = FakeProvider(settings(), {"pool": True, "hosted": True})
         report = control.tick(Path("."), p, NOW)
@@ -909,13 +940,28 @@ class ViewTest(unittest.TestCase):
             settings(stages=[{"name": "A", "jobs": ["x"]}, {"name": "A", "jobs": ["y"]}])
 
     def test_usual_times_come_from_earlier_passing_runs_and_slow_is_said(self):
-        history = [pipe(f"h{i}", jobs=self.jobs(engine_313=100.0), created=NOW - 5000 - i) for i in range(3)]
+        history = [pipe(f"h{i}", jobs=self.jobs(engine_313=100.0 + i), created=NOW - 5000 - i) for i in range(4)]
         v = view.build(pipe(jobs=self.jobs()), settings(), ("Pick runner",), history)
         engine = next(c for c in v.checks() if c.name == "Engine")
-        self.assertEqual(engine.usual, 100)
-        self.assertEqual(fmt.against(engine.took(NOW), engine.usual), ("usual 1 min 40 s", True))
-        self.assertEqual(view.build(pipe(jobs=self.jobs()), settings(), ("Pick runner",), history[:2]).checks()[0].usual,
-                         None)  # fewer than three: no usual
+        assert engine.usual is not None
+        self.assertEqual(engine.usual.median, 101.5)
+        self.assertEqual(fmt.against(engine.took(NOW), engine.usual), ("usual 1 min 42 s", True))  # 600 s: far outside
+        self.assertEqual(view.build(pipe(jobs=self.jobs()), settings(), ("Pick runner",), history[:3]).checks()[0].usual,
+                         None)  # fewer than four: no usual
+
+    def test_a_wait_for_a_runner_is_marked_only_past_how_long_that_check_usually_waits(self):
+        def ran(waited: float, pid: str = "1") -> Pipeline:
+            t = NOW - 1000
+            return pipe(pid, jobs=[job("Tests", created=t, started=t + waited, finished=t + waited + 30)],
+                        created=NOW - 5000 - len(pid))
+        history = [ran(w, f"h{w}") for w in (2.0, 3.0, 4.0, 3.0, 2.0)]
+        v = view.build(ran(5.0), settings(), (), history)
+        tests = v.checks()[0]
+        self.assertFalse(tests.waited_long(NOW))  # 5 s against waits of 2 to 4 s: within how they stray
+        self.assertTrue(view.build(ran(60.0), settings(), (), history).checks()[0].waited_long(NOW))
+        self.assertFalse(view.build(ran(60.0), settings(), (), history[:3]).checks()[0].waited_long(NOW))  # no usual
+        assert v.usual_wait is not None
+        self.assertEqual(v.usual_wait.median, 3.0)
 
     def test_the_verdict_is_the_decision(self):
         ok = view.build(pipe(jobs=self.jobs()), settings(), ("Pick runner",))

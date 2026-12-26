@@ -141,13 +141,13 @@ class TheReading(unittest.TestCase):
         self.assertEqual(figures, {
             "lead_hours": (4.0, 3, False),  # median of 4, 14 and 2 h
             "open_hours": (12.0, 1, True),  # one change open 12 h: over 10
-            "failed_percent": (25.0, 4, True),  # c1 of b, c1, c2, d: over 20
+            "failed_percent": (25.0, 4, False),  # c1 of b, c1, c2, d: over 20, but c1 alone carries it there
             "repeated_percent": (20.0, 4, False),  # b's second build and c2's build: 2 h of 4 + 3 + 2 + 1 h
-            "rollout_failed_percent": (round(100 / 3, 2), 3, True),  # b's rollout, of 3 landings: over 10
+            "rollout_failed_percent": (round(100 / 3, 2), 3, False),  # b's rollout, of 3 landings: b alone
         })
-        self.assertEqual([f.key for f in got.over], ["open_hours", "failed_percent", "rollout_failed_percent"])
+        self.assertEqual([f.key for f in got.over], ["open_hours"])
         self.assertEqual(got.says().split("; ")[0], "the oldest open change is 12.0 h, over its limit of 10 h")
-        self.assertEqual(got.as_dict()["over"], ["open_hours", "failed_percent", "rollout_failed_percent"])
+        self.assertEqual(got.as_dict()["over"], ["open_hours"])
         said = got.as_dict()  # the window's time lost is shown beside the figures, against no limit
         self.assertEqual((said["machine"], said["lost"]),
                          (10 * H, {"failed": 2 * H, "route": 0, "noop": 0, "repeated": 2 * H}))  # b's watch, c1's
@@ -158,6 +158,21 @@ class TheReading(unittest.TestCase):
                           "quick": [run("b", "1", 10, 9, "ok", ("build", 10, 9, "ok"))]}, lead_hours=1)
         lead = next(f for f in got.figures if f.key == "lead_hours")
         self.assertEqual((got.tasks, lead.value, lead.backing), (("1",), 21.0, 1))
+
+    def failed(self, bad: int, n: int) -> limits.Figure:
+        """failed_percent over n tasks, the first `bad` of them failed."""
+        tasks = [run(f"r{i}", str(i), 30 - i, 29 - i, "failed" if i < bad else "ok",
+                     ("build", 30 - i, 29 - i, *(("failed", "change") if i < bad else ("ok",)))) for i in range(n)]
+        return next(f for f in self.judge({"ship": tasks}).figures if f.key == "failed_percent")
+
+    def test_a_share_is_judged_once_enough_back_it_that_no_one_task_carries_it_over(self) -> None:
+        self.assertEqual([limits.least(p) for p in (20, 30, 10, 100, 33)], [5, 4, 10, 1, 4])  # one of n is 100/n %
+        got = self.failed(2, 5)
+        self.assertEqual((got.value, got.backing, got.least, got.over), (40.0, 5, 5, True))
+
+    def test_a_share_one_task_alone_carries_over_its_limit_crosses_nothing(self) -> None:
+        got = self.failed(1, 4)
+        self.assertEqual((got.value, got.backing, got.over), (25.0, 4, False))  # over 20, by one task alone
 
     def test_a_number_too_few_back_crosses_nothing_and_an_empty_line_is_under_every_limit(self) -> None:
         got = self.judge({"ship": [run("a", "1", 30, 1, "failed", ("build", 30, 1, "failed", "change"))]})

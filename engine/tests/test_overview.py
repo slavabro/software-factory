@@ -331,8 +331,9 @@ class FlowOfWorkTest(unittest.TestCase):
         self.assertIn("the longest wait 4 min", ci_html)
         self.assertIn("0 of 2 own runners free", ci_html)
 
-    def test_a_run_in_a_step_past_twice_its_usual_is_slow(self):
-        history = [run("ok", 20 + i, id=f"ap-{i}", steps=[step("apply", 3600 * (20 + i), 60)]) for i in range(3)]
+    def test_a_run_in_a_step_past_how_far_its_usual_strays_is_slow(self):
+        history = [run("ok", 20 + i, id=f"ap-{i}", steps=[step("apply", 3600 * (20 + i), took)])
+                   for i, took in enumerate((30, 60, 90, 120))]  # usually 75 s, straying up to 225 s
         html = overview.flow_html(reads(runs=history, running=running(now_run("ap-9"))))
         stage = self.stage(html, "Running")
         self.assertIn("<span>1 slow</span>", stage)
@@ -524,7 +525,7 @@ STAGES = (("Backlog", "/backlog"), ("Running", "/runs"), ("Waiting for you", pag
 class TrendsTest(unittest.TestCase):
     def test_runs_per_day_draw_what_didnt_finish_hollow_and_say_so_in_words(self):
         html = overview.runs_trend(reads(runs=[run("ok", 1), run("failed", 2), run("ok", 30)]), SETTINGS)
-        self.assertIn('3 <span class="note">in 14 days · 1 didn’t finish</span>', html)
+        self.assertIn(f'3 <span class="note">in {overview.Reads.days} days · 1 didn’t finish</span>', html)
         self.assertIn('class="hollow"', html)
         self.assertIn("didn’t finish</span>", html)  # the legend names the shape
 
@@ -537,7 +538,7 @@ class TrendsTest(unittest.TestCase):
         self.assertIn('Check the build <span class="note">QA</span>', html)  # the step and the flow by name
         self.assertNotIn("review <", html)
         self.assertIn("one still open", html)
-        self.assertIn("too few to say what is usual", html)
+        self.assertIn("From 2 runs.", html)  # what the shares rest on, however few
 
     def test_step_names_not_read_show_a_dash_and_why_never_an_id(self):
         runs = [run("ok", 3, steps=[step("review", 3 * 3600, 60)])]
@@ -548,13 +549,14 @@ class TrendsTest(unittest.TestCase):
         pending = overview.steps_trend(reads(runs=runs, steps={"local/demo": Reading()}))
         self.assertIn("<span>Reading…</span></span> the step names", pending)
 
-    def test_ci_minutes_draw_the_wait_for_a_runner_apart_or_say_how_few(self):
-        few = overview.ci_trend(reads(ci=ci(pipe("passed", (job("passed", 30, 300),), 330))))
-        self.assertIn("1 finished run so far: too few to draw.", few)
-        three = overview.ci_trend(reads(ci=ci(*(pipe("passed", (job("passed", 120, 300),), 420) for _ in range(3)))))
-        self.assertIn('class="hollow"', three)
-        self.assertIn("waiting for a runner", three)
-        self.assertIn("a usual run", three)
+    def test_ci_minutes_draw_the_wait_for_a_runner_apart_and_a_usual_once_there_is_one(self):
+        one = overview.ci_trend(reads(ci=ci(pipe("passed", (job("passed", 30, 300),), 330))))
+        self.assertIn('class="bars', one)  # drawn however few
+        self.assertIn("not enough history yet · 1 run", one)
+        four = overview.ci_trend(reads(ci=ci(*(pipe("passed", (job("passed", 120, 300),), 420) for _ in range(4)))))
+        self.assertIn('class="hollow"', four)
+        self.assertIn("waiting for a runner", four)
+        self.assertIn("a usual run", four)
 
 
 class FoldTest(unittest.TestCase):

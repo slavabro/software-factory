@@ -18,9 +18,6 @@ import statistics
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-UNKNOWN_SECONDS = 1.0  # a unit's guess when nothing at all is known
-
-
 @dataclass(frozen=True)
 class Plan:
     shards: tuple[tuple[str, ...], ...]  # each shard's units, longest first
@@ -44,11 +41,12 @@ def count_for(total_seconds: float, budget_seconds: float, max_shards: int) -> i
 
 
 def estimate(units: Iterable[str], timings: Mapping[str, float]) -> dict[str, float]:
-    """Each unit's seconds: its timing, or the median of the units that have one (UNKNOWN_SECONDS when none does).
-    Units that are no longer there are not in the answer."""
+    """Each unit's seconds: its timing, or the median of the units that have one. When none has one, every unit weighs
+    the same, so `assign` deals them evenly: each counts as one, and the plan's seconds say nothing. Units that are no
+    longer there are not in the answer."""
     names = sorted(set(units))
     known = [float(timings[u]) for u in names if u in timings and timings[u] >= 0]
-    guess = statistics.median(known) if known else UNKNOWN_SECONDS
+    guess = statistics.median(known) if known else 1.0  # nothing known: one each, any equal weight deals the same
     return {u: float(timings[u]) if u in timings and timings[u] >= 0 else guess for u in names}
 
 

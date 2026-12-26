@@ -16,6 +16,7 @@ deterministic commands around its steps. The one record every executor writes (a
     finish(run_id, result) -> Run               the run ends: ok, failed, stopped, or a human outcome that ended it
     lose_trust(project, process, step, reason, run) / trust_lost(...)   D-8: a trusted step asks again, and why
     get(run_id) -> Run | None;  runs(project, process, since) -> list[Run];  recent(limit) -> list[Run]
+    step_times(project, process, since, before) -> {step: [seconds]}   what each step of a flow took, when it passed
     reasons(project, since) -> {(run, seq): note}   the words kept with every step attempt of a window, at once
 
 Store: SQLite `runs.v<N>.db` (sfactory/stores.py owns its name and version) in the factory's state folder (`$FACTORY_ENGINE_STATE`, default ~/.local/state/solo;
@@ -1051,6 +1052,27 @@ def started_since(when: dt.datetime) -> list[Run]:
 
 def runs(project: str, process: str | None = None, since: dt.datetime | None = None) -> list[Run]:
     return find(project, since=since, **({"process": process} if process else {}))
+
+
+def step_times(project: str, process: str, since: dt.datetime, before: dt.datetime) -> dict[str, list[float]]:
+    """Each step's seconds in the runs of a process that started from `since` up to `before`: its attempts that passed,
+    a person's wait not counted (what a step usually takes, ui/fmt.py spread). One read through runs_project, so it
+    grows with the window asked for, never with the log's history."""
+    con = connect()
+    try:
+        rows = con.execute(
+            "SELECT s.step, s.begun, s.ended FROM runs r JOIN steps s ON s.run = r.id WHERE r.project=? AND r.process=?"
+            " AND r.started >= ? AND r.started < ? AND s.ended IS NOT NULL AND s.result IN ('ok', 'approved')"
+            " AND s.person = 0", (project, process, *(t.astimezone(dt.timezone.utc).isoformat(timespec="microseconds")
+                                                   for t in (since, before)))).fetchall()
+    finally:
+        con.close()
+    out: dict[str, list[float]] = {}
+    for step, begun, ended in rows:
+        b, x = parse_ts(begun), parse_ts(ended)
+        if b is not None and x is not None:
+            out.setdefault(step, []).append(max(0.0, (x - b).total_seconds()))
+    return out
 
 
 def reasons_of(run_ids: Iterable[str]) -> dict[tuple[str, int], str]:

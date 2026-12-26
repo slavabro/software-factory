@@ -571,7 +571,7 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         for view in ("table", "cards"):
             page = self.page_of({"group": "from", "sort": "wall", "view": view}, sorted_)
             self.assertEqual(names_in(section(page, "from-own-local/web")), ["Mine", "Caller", "Called"])
-        cards = self.page_of({}, figures_of({("", "upgrade"): WORKED, (WEB, "mine"): timed((60.0,) * 3, 3, {}),
+        cards = self.page_of({}, figures_of({("", "upgrade"): WORKED, (WEB, "mine"): timed((60.0,) * 4, 4, {}),
                                              (WEB, "caller"): factory_flow.Figures(counted=1)}))
         self.assertIn("4 h 10 min median time · 43% finished · 37% sent back", text(items(cards)["Upgrade"][1]))
         self.assertIn(html.escape("/runs?home=&process=upgrade&figure=wall"), items(cards)["Upgrade"][1])
