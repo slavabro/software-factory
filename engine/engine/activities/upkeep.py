@@ -3,7 +3,7 @@ the lock files of step attempts a crash left (a lock goes as its holder ends, fl
 only one no one holds).
 
 A test run killed midway can't stop the test server it started, and on a machine where no test runs for a while
-nothing else would: the engine sweeps every 10 minutes. Only servers whose test run is gone are stopped; what was
+nothing else would: the engine sweeps once per liveness bound (`heartbeat_timeout_seconds`). Only servers whose test run is gone are stopped; what was
 stopped, or could not be, goes to the action log, where `factory engine status` and the Desk read it."""
 
 from __future__ import annotations

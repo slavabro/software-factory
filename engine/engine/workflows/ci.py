@@ -1,4 +1,4 @@
-"""CiControl: every minute (a Temporal Schedule, `ci/control`, reconciled by engine/schedules.py), CI control for
+"""CiControl: every `poll_seconds` (a Temporal Schedule, `ci/control`, reconciled by engine/schedules.py), CI control for
 every project that declares [ci] (activities/ci.py): CI runs on the first healthy target of its order, and what is
 stuck is re-run."""
 

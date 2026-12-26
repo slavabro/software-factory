@@ -59,7 +59,8 @@ SETTINGS = [FACTORY / "sfactory" / p for p in (
     "engine.py")] + [  # engine.py: engine.toml's keys its own processes read (Shared)
     ROOT / "engine" / "engine" / "settings.py",
     ROOT / "engine" / "engine" / "readings.py",  # each reader's fresh: engine.toml's [readings."<kind>"] default
-    ROOT / "runtime" / "factory_runtime" / "temporal" / "settings.py"]  # a product's Temporal settings (TemporalSettings)
+    ROOT / "runtime" / "factory_runtime" / "temporal" / "settings.py",  # a product's Temporal settings (TemporalSettings)
+    ROOT / "runtime" / "factory_runtime" / "process" / "settings.py"]  # its process settings (ProcessSettings)
 
 # The words of a name that say its value is a time, a wait, a try count, an interval, a cap or a threshold.
 WORDS = frozenset("""timeout timeouts wait waits interval delay grace retry retries attempt attempts tries every fresh
@@ -189,7 +190,8 @@ class _Scan(ast.NodeVisitor):
                 name = t.id if isinstance(t, ast.Name) else t.attr if isinstance(t, ast.Attribute) else ""
                 if name.isupper() and "function" not in self.kinds:
                     self.say(f"const {name}", value)
-                elif field and self.settings and not (_number(value) and value.value == 0):  # type: ignore
+                elif field and self.settings and not (_number(value) and value.value == 0) and not (  # type: ignore
+                        isinstance(value, ast.Call) and nothing(value)):  # no time: none, as 0 is
                     self.seen.update(id(n) for n in ast.walk(value))
                     if not self._marked(CHOSEN) and not self._marked(CITED):
                         self.found.append(f"{self.rel} | setting {name}="
@@ -452,6 +454,16 @@ class Recognises(unittest.TestCase):
             """
         self.assertEqual(self.scan(source, settings=True), ["fresh=30", "fresh=60", "stale=120"])
         self.assertEqual(self.scan(source), ["fresh=600", "fresh=30", "fresh=60", "stale=120"])  # not a settings file
+
+    def test_a_settings_field_of_no_time_says_none_and_needs_no_reason(self):
+        self.assertEqual(self.scan("""
+            from dataclasses import dataclass
+            from datetime import timedelta
+            @dataclass
+            class Spread:
+                jitter: timedelta = timedelta(0)
+                spread: timedelta = timedelta(minutes=2)
+            """, settings=True), ["setting spread=timedelta(minutes=2) has no `# chosen:` reason"])
 
     def test_none_one_a_length_and_an_unworded_name_are_not_chosen_numbers(self):
         self.assertEqual(self.scan("""

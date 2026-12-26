@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from engine.settings import EngineSettings
+
 
 class RunPaths(BaseModel):
     worktree: str
@@ -221,8 +223,8 @@ class FeedRef(BaseModel):
     repo: str = ""  # a project's feed: the absolute path of the repo's main checkout
     project_id: str = ""  # a project's feed: its id; "" for the machine's
     kind: str = "tasks"
-    pull_seconds: int = 60
-    reconcile_seconds: int = 3600
+    pull_seconds: int = EngineSettings.poll_seconds  # feeds.intervals gives each feed its own; the engine's by default
+    reconcile_seconds: int = EngineSettings.feed_reconcile_seconds
 
     @property
     def subject(self) -> str:

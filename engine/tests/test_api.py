@@ -13,6 +13,7 @@ import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 import unittest
 from unittest import mock
 
@@ -320,6 +321,20 @@ class ServedApiTest(unittest.TestCase, Isolated, Served):
         self.assertNotIn("world_pause_seconds", install.settings())
         status, _, out = self.call("GET", "/api/v1/engine/deploy-source", self.read)
         self.assertEqual((status, out["data"]["from"]), (200, "origin"))
+
+    def test_a_tick_set_reaches_the_engines_schedules_and_feeds_at_once(self):
+        """poll_seconds and feed_reconcile_seconds are what Temporal's schedules and feeds keep: set, they are
+        reconciled with the new value, not left for the next reconcile."""
+        seen: list[int] = []
+
+        async def reconcile(client: Any, settings: Any, who: str = "cli") -> list[str]:
+            seen.append(settings.poll_seconds)
+            return []
+        ctx = api.Ctx(self.settings, "cli", lambda op: asyncio.run(op(None)))
+        with mock.patch.object(ops, "reconcile", reconcile):
+            api._engine_set(ctx, {"poll_seconds": "30"})
+            api._engine_set(ctx, {"world_pause_seconds": "3"})  # not a tick: nothing reconciled
+        self.assertEqual(seen, [30])
 
     def test_the_failure_classes_are_read_with_what_each_means(self):
         status, _, out = self.call("GET", "/api/v1/causes", self.read)

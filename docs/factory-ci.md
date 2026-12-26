@@ -150,7 +150,7 @@ A project without `[ci]` is shown, not steered: its page says what to add.
 | `factory ci status [--json]` | where CI runs and why, each target's health, runners, recent pipelines with their stages, what is stuck, the last changes |
 | `factory ci pipeline ID [--json]` | one pipeline's stages and jobs |
 | `factory ci use pool,hosted` · `factory ci use default` | the live order; CI control routes by it at once |
-| `factory ci tick` | one pass of CI control now (what the engine does every minute) |
+| `factory ci tick` | one pass of CI control now (what the engine does every `poll_seconds`) |
 | `factory ci init` | write the router workflow from `[ci]`, and the suite workflow when `[ci.suites]` declares a suite |
 | `factory ci check` | `[ci]` is valid, every job follows the router and every pull request workflow cancels its superseded runs; exit 1 with each problem |
 

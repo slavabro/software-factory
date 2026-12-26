@@ -4,12 +4,14 @@ Polling alone is the fallback, not the practice. A feed learns of a change by **
 control plane has a public address and a secret: hooks.py), by **pull** (a read on an interval), and by **reconcile**
 (a full read on a slower one, which corrects what push and pull missed). One `FeedWorkflow` per feed
 (workflows/feed.py) does all three, whatever it keeps; what differs is its **kind**, declared once here with its
-words, its default intervals, the subjects it exists for, how it reads, and which webhook events concern it. A new
+words, the subjects it exists for, how it reads, and which webhook events concern it. A new
 source of change is one `Kind` (feedkinds.py), and every face (the Desk, the CLI, the API, the webhook route) already
 knows it.
 
 Intervals are the installation's, never a repo's: `[feeds."<subject>/<kind>"]` in engine.toml (or `[feeds."<subject>"]`
-for all of a subject's feeds), changed with `factory engine feeds set`, the API action `feed-set` or the Desk.
+for all of a subject's feeds), changed with `factory engine feeds set`, the API action `feed-set` or the Desk; else
+the engine's own, declared once: `poll_seconds` (the one tick where the world sends no event) and
+`feed_reconcile_seconds`.
 """
 
 from __future__ import annotations
@@ -53,8 +55,6 @@ Hook = Callable[[EngineSettings, str, dict[str, Any]], list[str]]  # (settings, 
 class Kind:
     name: str
     says: str  # what it keeps current, in a page's words
-    pull: int  # default seconds between reads
-    reconcile: int  # default seconds between full reads
     subjects: Callable[[EngineSettings], Awaitable[list[Subject]]]  # whose feeds should be running now
     read: Read  # a read: what changed since the last (everything when `full`), and the events it fires
     hooks: Mapping[str, Hook] = field(default_factory=dict)  # webhook provider → which subjects an event concerns
@@ -79,9 +79,11 @@ def kinds() -> dict[str, Kind]:
 
 
 def intervals(settings: EngineSettings, kind: Kind, subject: str) -> tuple[int, int]:
-    """(pull, reconcile) seconds, each from `[feeds."<subject>/<kind>"]`, else `[feeds."<subject>"]`, else the kind's default."""
+    """(pull, reconcile) seconds, each from `[feeds."<subject>/<kind>"]`, else `[feeds."<subject>"]`, else the
+    engine's: `poll_seconds` (the one tick where the world sends no event) and `feed_reconcile_seconds`."""
     own = {**settings.feeds.get(subject, {}), **settings.feeds.get(f"{subject}/{kind.name}", {})}  # the feed's, per key
-    return int(own.get("pull_seconds", kind.pull)), int(own.get("reconcile_seconds", kind.reconcile))
+    return (int(own.get("pull_seconds", settings.poll_seconds)),
+            int(own.get("reconcile_seconds", settings.feed_reconcile_seconds)))
 
 
 def ref_for(settings: EngineSettings, kind: Kind, subject: Subject) -> FeedRef:

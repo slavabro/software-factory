@@ -1,4 +1,4 @@
-"""EventPoll: GitHub's events for the flows that listen to them, every two minutes (a Temporal Schedule,
+"""EventPoll: GitHub's events for the flows that listen to them, every `poll_seconds` (a Temporal Schedule,
 `events/poll`, reconciled by engine/schedules.py). One activity: read, fire what is new, remember it."""
 
 from __future__ import annotations

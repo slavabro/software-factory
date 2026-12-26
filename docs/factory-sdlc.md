@@ -120,7 +120,7 @@ run of it is open (several drafts waiting for you); a task still takes one run a
 (a failing `after` check goes back to the agent once for each cause, below); the
 hard budgets stop a run before it starts. The **spend switch**: while it is off, a run a person started starts and
 waits at its next agent step ("waits for the spend switch", on the Runs page and in the run log's `held`); turned
-on, it goes on at once (or at the engine's next upkeep pass, every 10 minutes, if the signal was missed). A run a schedule or an event asks for, with
+on, it goes on at once (or at the engine's next upkeep pass, once per liveness bound, if the signal was missed). A run a schedule or an event asks for, with
 agent steps, doesn't start: the run log records it `skipped`, saying the switch was off. A decision's brief is built
 without its agent pass while the switch is off, and says so. **Every start** passes one check
 (`starts.check`, above): the flow may run in the engine, the subject exists in the project and the flow takes it, and
@@ -141,7 +141,7 @@ now…** on the Desk). The factory's templates `upgrade`, `skills-review` and `e
 (`factory sdlc new P --from upgrade`): standing teams became such flows (D-10).
 
 **Events from GitHub.** While some flow listens for `pr.opened`, `pr.merged`, `pr.closed`, `ci.failed`,
-`ci.passed`, `issue.opened` or `issue.labeled`, the engine reads them every two minutes with `gh` (the schedule
+`ci.passed`, `issue.opened` or `issue.labeled`, the engine reads them every `poll_seconds` (engine.toml) with `gh` (the schedule
 `events/poll`; `sfactory/events.py`), and a pull request a step waits on as it changes (its own event stream,
 [merge-gate.md](designs/merge-gate.md) "Heard, not polled"): each event once (`pr.merged:#12`), the first read of a repo only taking stock, and only names,
 numbers, branches, titles and links read. Each starts every flow listening for it in that repo, with its data

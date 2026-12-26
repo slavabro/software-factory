@@ -34,7 +34,7 @@ entries = [
   "plugins/factory/sfactory/look/settings.py | setting start_seconds=60 has no `# chosen:` reason",
   "plugins/factory/sfactory/look/settings.py | setting widths=(1280, 390) has no `# chosen:` reason",
   "plugins/factory/sfactory/supportsettings.py | setting max_handling=1 has no `# chosen:` reason",
-  "runtime/factory_runtime/process/settings.py | runs_limit = 10",
+  "runtime/factory_runtime/process/settings.py | setting runs_limit=10 has no `# chosen:` reason",
   "runtime/factory_runtime/support/core/model.py | const ASK_AGAIN",
   "runtime/factory_runtime/support/core/model.py | const WAKE_LEASE",
   "runtime/factory_runtime/support/core/model.py | const WATCH_LIMIT",
