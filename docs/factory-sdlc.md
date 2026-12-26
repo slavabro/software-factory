@@ -385,7 +385,7 @@ says the same role; one that replaces a factory block (`[sdlc] replace`) takes i
 - **Actions** (the catalog's `[actions.*]`, below): what the Desk, `factory engine act` and the API's
   `POST /projects/{project}/act` offer. Each says what it acts on (`on`), its default flow, what it `needs` of its
   port, and the inputs it asks for (`text`, `long`, a `flag` to tick, which the run's data holds as `yes`, `images` sent with the action (the run's data holds
-  where each file is, never the bytes; the files go when the run ends, `engine/attachments.py`), or a
+  where each file is, never the bytes; the files go when the run closes, however it ends, and the upkeep pass removes any a closed run left, `engine/attachments.py`), or a
   `choice` of `kinds`, `buckets`, `priorities` or `sizes` from the tracker, or of `instances`, the environment's, for
   an action on an environment). `.factory/actions.toml` binds a flow of the
   project's to an action per filter value (`[task.start] feature = "feature-delivery"`; an environment's name; `*`

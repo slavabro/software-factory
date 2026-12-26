@@ -2,7 +2,9 @@
 
 The field's value is a JSON list of `{"name", "type", "data"}` (data: base64). The action's check opens it (type, size);
 starting the run writes each image to a folder of its own under the state and puts only `{"name", "type", "size",
-"path"}` in the run's data and the action log; the folder goes when the run ends. Nothing else keeps an image."""
+"path"}` in the run's data and the action log; the folder goes when the run closes, however it ends (`forget`), and
+any a closed run left is removed by the upkeep pass (`sweep`: the run log says which run closed). Nothing else keeps an
+image."""
 from __future__ import annotations
 
 import base64
@@ -14,9 +16,10 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from engine import hooks
+from engine.factory import runlog, sdlc
 from engine.settings import EngineSettings
 
-KIND = "images"  # the catalog's input type
+KIND = sdlc.IMAGES_KIND  # the catalog's input type (the SDLC's vocabulary owns the word)
 SIGNATURES = {  # each type the agent can read, and how a file of it begins
     "image/png": (b"\x89PNG\r\n\x1a\n",), "image/jpeg": (b"\xff\xd8\xff",), "image/gif": (b"GIF87a", b"GIF89a"),
     "image/webp": (b"RIFF",)}
@@ -102,6 +105,34 @@ def forget(settings: EngineSettings, data: Mapping[str, str], names: list[str]) 
     root = (settings.state / "attachments").resolve()
     for name in names:
         for image in listed(data.get(name, "")):
-            folder = Path(str(image["path"])).resolve().parent
-            if folder.parent == root:
+            if (folder := _folder(image, root)) is not None:
                 shutil.rmtree(folder, ignore_errors=True)
+
+
+def _folder(image: Mapping[str, object], root: Path) -> Path | None:
+    folder = Path(str(image["path"])).resolve().parent
+    return folder if folder.parent == root else None
+
+
+def forget_unheld(settings: EngineSettings, data: Mapping[str, str], names: list[str]) -> None:
+    """`forget` for a start Temporal refused: the folders no run in the run log holds. A refusal that came after an
+    earlier try of the same start began its run (a retried call) leaves that run its files."""
+    root = (settings.state / "attachments").resolve()
+    for name in names:
+        for image in listed(data.get(name, "")):
+            if (folder := _folder(image, root)) is not None and not runlog.holding(str(folder) + "/"):
+                shutil.rmtree(folder, ignore_errors=True)
+
+
+def sweep(settings: EngineSettings) -> list[str]:
+    """Remove each folder whose run the run log shows closed (the one net for a close that could not remove it); a
+    folder no run holds yet is a start still being made, and one a run still has open is that run's. Returns what
+    went."""
+    root = settings.state / "attachments"
+    went = []
+    for folder in sorted(root.iterdir()) if root.is_dir() else []:
+        held = runlog.holding(str(folder.resolve()) + "/")
+        if held and all(run.ended for run in held):
+            shutil.rmtree(folder, ignore_errors=True)
+            went.append(folder.name)
+    return went

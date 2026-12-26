@@ -1,6 +1,6 @@
 """Upkeep of the machine the engine runs on: leftover Temporal test servers (factory_runtime/testing/servers.py), and
 the lock files of step attempts a crash left (a lock goes as its holder ends, flow.held_folder; locks.sweep removes
-only one no one holds).
+only one no one holds), and the images of a run the run log shows closed (attachments.sweep).
 
 A test run killed midway can't stop the test server it started, and on a machine where no test runs for a while
 nothing else would: the engine sweeps once per liveness bound (`heartbeat_timeout_seconds`). Only servers whose test run is gone are stopped; what was
@@ -13,7 +13,7 @@ import asyncio
 from temporalio import activity
 
 from factory_runtime.testing import servers
-from engine import settings as settings_mod
+from engine import attachments, settings as settings_mod
 from engine.factory import flow as factory_flow
 from engine.factory import locks
 from engine.models import SweepResult
@@ -28,6 +28,8 @@ async def sweep_test_servers() -> SweepResult:
 
         if went := locks.sweep(factory_flow.held_folder()):
             activity.logger.info(f"locks: removed {len(went)} left by step attempts that ended")
+        if went := attachments.sweep(settings_mod.load()):
+            activity.logger.info(f"attachments: removed {len(went)} of runs that closed")
         stopped, failed = servers.sweep()
         result = SweepResult(stopped=[str(s) for s in stopped], failed=failed)
         if stopped or failed:

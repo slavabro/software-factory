@@ -28,6 +28,7 @@ from unittest import mock
 from urllib.parse import urlencode
 
 from temporalio.client import Client
+from temporalio.service import RPCError, RPCStatusCode
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from factory_runtime.temporal import data_converter
@@ -393,7 +394,9 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             await self.tracker_has_the_plan()
             self.serve(self, self.settings)
             self.sign_in()
-            page = self.get(f"/backlog/new?project={PROJECT}")[2]  # the served screen: the "+", the drop target, the list
+            _, heads, page = self.get(f"/backlog/new?project={PROJECT}")  # the served screen: the "+", the drop target, the list
+            self.assertIn("img-src 'self' blob:", heads["content-security-policy"])  # this page alone shows a picked file
+            self.assertNotIn("blob:", self.get(f"/backlog?project={PROJECT}")[1]["content-security-policy"])
             for part in ('data-images', 'aria-label="Add an image"', 'class="images-list"', 'name="in.images"'):
                 self.assertIn(part, page)
             self.assertEqual(self.get(f"/backlog/new?project={PROJECT}")[2].count("data-images"), page.count("data-images"))
@@ -442,6 +445,26 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             with self.assertRaises(WorkflowAlreadyStartedError):  # the same key again: Temporal refuses it, and no run is made
                 await actions.act(self.client, self.settings, PROJECT, "task.capture", given=given, key="once")
             self.assertEqual(folders(), [kept])  # only the refused start's folder went
+
+    async def test_a_start_keeps_its_images_unless_temporal_refused_it_and_no_run_holds_them(self):
+        shot = b"\x89PNG\r\n\x1a\n" + b"pixels"
+        given = {"ask": "match this", "images": attachments.encode([("shot.png", "image/png", shot)])}
+        folders = lambda: sorted((self.settings.state / "attachments").glob("*"))  # noqa: E731
+        async with self.worker:
+            await self.current()
+            await self.tracker_has_the_plan()
+            for doubt in (RPCError("timed out", RPCStatusCode.DEADLINE_EXCEEDED, b""),
+                          RPCError("no answer", RPCStatusCode.UNAVAILABLE, b""),
+                          RPCError("broke", RPCStatusCode.INTERNAL, b""), asyncio.TimeoutError(), RuntimeError("gone")):
+                with mock.patch.object(flow_acts, "start_flow", side_effect=doubt):
+                    with self.assertRaises(type(doubt)):
+                        await actions.act(self.client, self.settings, PROJECT, "task.capture", given=given)
+            self.assertEqual(len(folders()), 5)  # each start whose outcome is unknown kept its files
+            for status in (RPCStatusCode.ALREADY_EXISTS, RPCStatusCode.INVALID_ARGUMENT):
+                with mock.patch.object(flow_acts, "start_flow", side_effect=RPCError("no", status, b"")):
+                    with self.assertRaises((RPCError, ops.OpError)):
+                        await actions.act(self.client, self.settings, PROJECT, "task.capture", given=given)
+            self.assertEqual(len(folders()), 5)  # a start Temporal refused took only its own back
 
     async def test_a_task_from_your_words_is_drafted_redrafted_on_your_note_and_made_when_you_approve(self):
         async with self.worker:

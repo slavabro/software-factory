@@ -1071,8 +1071,9 @@ STYLE = """
 html.js .images-field{display:block}
 .images-bar{margin:4px 0;display:flex;gap:8px;align-items:center}
 .images-bar .help{margin:0}
-.images-add{min-width:44px;min-height:44px;padding:0 8px;line-height:1}
-.images-list button{min-width:44px;min-height:44px}
+.images-add{min-width:var(--tap);min-height:var(--tap);padding:0 8px;line-height:1}
+.images-add,.images-list button{flex:none}
+.images-list button{min-width:var(--tap);min-height:var(--tap)}
 .images-list{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
 .images-list li{display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:var(--radius);
 padding:4px 6px;max-width:100%}

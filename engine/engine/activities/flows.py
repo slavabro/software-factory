@@ -497,8 +497,8 @@ class FlowActivities:
         """What the engine owes a run that ended (flow.close recorded it, filed what it kept and wrote its report), by
         whatever ended it: once it failed the way an earlier failed run of the process in a row did (once for each
         cause, flow.failed_before), its schedules pause with a note (a person looks, then resumes them); its end is told,
-        as events, and to the runs waiting for its place; its pin goes, and its sessions' records and the images added to it unless it failed
-        (a failed run is run again, and keeps both until one ends otherwise)."""
+        as events, and to the runs waiting for its place; its pin goes, and the images added to it, whatever ended it
+        (the one place a run closes), and its sessions' records unless it can be resumed."""
         try:
             closed = await self._close(inp)
             await self._freed(inp.ref, inp.run_id, "run.ended")
@@ -506,10 +506,10 @@ class FlowActivities:
         finally:
             await asyncio.to_thread(factory_flow.unpin_run, Path(inp.ref.repo), inp.run_id)
             run = runlog.get(inp.run_id)
-            if run is None or run.result != "failed":  # a failed run is run again: it still needs both
+            if run is None or run.result != "failed":  # a failed run is run again: its sessions are still needed
                 await asyncio.to_thread(agentsession.forget, inp.run_id)
-                if run is not None:  # the images added to it (an `images` input) are forgotten with it
-                    await asyncio.to_thread(attachments.forget, self.settings, run.data, list(run.data))
+            if run is not None:  # the images added to it (an `images` input) live as long as it does, whatever its end
+                await asyncio.to_thread(attachments.forget, self.settings, run.data, list(run.data))
 
     async def _close(self, inp: FlowStepInput) -> FlowStepResult:
         run = runlog.get(inp.run_id)
@@ -985,26 +985,6 @@ def coalesced(ref: FlowRef) -> bool:
         return bool(project.processes.get(ref.process, {}).get("coalesce"))
 
 
-async def start_id(inp: FlowInput, key: str) -> tuple[FlowInput, str]:
-    """The input as start_flow sends it and the id of the run it starts (a coalesced flow has one id)."""
-    if not inp.run_id and (inp.coalesce or await asyncio.to_thread(coalesced, inp.ref)):  # a tick says it itself
-        return inp.model_copy(update={"coalesce": True, "depth": 0}), f"{inp.ref.workflow_prefix}/{ONE}"
-    return inp, f"{inp.ref.workflow_prefix}/{key}"
-
-
-async def run_exists(client: Client, inp: FlowInput, key: str) -> bool:
-    """Whether Temporal holds a run under the id start_flow gives this start (asked of it, for a start that raised
-    and so may or may not have begun). An answer that can't be had counts as yes: nothing is then taken from a run."""
-    _, workflow_id = await start_id(inp, key)
-    try:
-        await client.get_workflow_handle(workflow_id).describe()
-    except RPCError as e:
-        return e.status != RPCStatusCode.NOT_FOUND
-    except Exception:  # noqa: BLE001 — unknown is unknown
-        return True
-    return True
-
-
 async def start_flow(client: Client, inp: FlowInput, key: str, once: bool = False) -> str:
     """Start a flow run under `flow/<repo>/<process>/<key>`; the id is free to reuse once that run has closed, unless
     `once`: then a second start under it (an event sent again) is refused by Temporal for as long as it keeps the
@@ -1013,13 +993,15 @@ async def start_flow(client: Client, inp: FlowInput, key: str, once: bool = Fals
     event)."""
     from engine.workflows.flow import FlowWorkflow
 
-    inp, workflow_id = await start_id(inp, key)
-    if inp.coalesce:
+    if not inp.run_id and (inp.coalesce or await asyncio.to_thread(coalesced, inp.ref)):  # a tick says it itself
+        inp = inp.model_copy(update={"coalesce": True, "depth": 0})
+        workflow_id = f"{inp.ref.workflow_prefix}/{ONE}"
         await client.start_workflow(FlowWorkflow.run, inp, id=workflow_id, task_queue=TASK_QUEUE, start_signal="again",
                                     search_attributes=attributes.at_start(inp),
                                     id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
                                     id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING)
         return workflow_id
+    workflow_id = f"{inp.ref.workflow_prefix}/{key}"
     await client.start_workflow(FlowWorkflow.run, inp, id=workflow_id, task_queue=TASK_QUEUE,
                                 search_attributes=attributes.at_start(inp),
                                 id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE if once

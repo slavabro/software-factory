@@ -22,7 +22,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment
 
 from engine import attributes
-from engine import actions, api, ops, tokens
+from engine import actions, api, attachments, ops, tokens
 from engine.activities import flows as flow_acts
 from engine.factory import config as factory_config, deploy_records, install, runlog, sdlc, stores
 from engine.models import EmitInput, FlowInput, FlowRef, FlowStepInput
@@ -289,6 +289,68 @@ class WaitersAreTold(Base):
         engine = Engine()
         asyncio.run(ops.stop_run(engine, settings, one.id, who="desk"))  # type: ignore[arg-type]
         self.assertEqual((engine.terminated, engine.signalled), (["wf-0"], [("wf-2", "place_free")]))
+
+
+class ImagesLiveAsLongAsTheirRun(Base):
+    """The images added to an action are kept for the run and no longer: every end of the run removes them, the upkeep
+    pass removes a closed run's that are left, and a start whose outcome is unknown keeps them (engine/attachments.py)."""
+
+    PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
+
+    def staged(self, settings: EngineSettings) -> tuple[Path, str]:
+        """A folder of staged images, and what a run's data keeps of it."""
+        kept = attachments.stage(settings, attachments.encode([("shot.png", "image/png", self.PNG)]))
+        [image] = attachments.listed(kept)
+        return Path(str(image["path"])).parent, kept
+
+    def held_run(self, settings: EngineSettings, kept: str) -> runlog.Run:
+        subject = f"T-{len(runlog.runs(PROJECT)) + 1}"  # one run at a time on a task
+        return runlog.start(PROJECT, settings.repos[0], "restart", target="task", subject=subject, executor="engine",
+                            data={"images": kept})
+
+    def test_a_run_that_failed_or_was_stopped_loses_its_images_like_one_that_ended_well(self):
+        settings = self.settings()
+        acts = flow_acts.FlowActivities(Engine(), settings)  # type: ignore[arg-type]
+        ref = FlowRef(repo=settings.repos[0], project_id=PROJECT, process="restart")
+        for how in ("failed by the engine", "stopped", "ok"):
+            folder, kept = self.staged(settings)
+            run = self.held_run(settings, kept)
+            runlog.begin(run.id, "restart")
+            with mock.patch("sfactory.reports.fill.refresh"):
+                if how == "stopped":
+                    asyncio.run(ops.stop_run(Engine(), settings, run.id, who="desk"))  # type: ignore[arg-type]
+                elif how == "ok":
+                    runlog.finish(run.id, "ok")
+                    asyncio.run(ActivityEnvironment().run(acts.after_end, FlowStepInput(ref=ref, run_id=run.id)))
+                else:
+                    asyncio.run(ActivityEnvironment().run(acts.flow_close, FlowStepInput(ref=ref, run_id=run.id,
+                                                                                        problem="gone")))
+            self.assertEqual(runlog.get(run.id).result, {"failed by the engine": "failed"}.get(how, how))  # type: ignore[union-attr]
+            self.assertFalse(folder.exists(), how)
+
+    def test_the_upkeep_pass_removes_the_folder_of_a_run_the_log_shows_closed_and_no_other(self):
+        settings = self.settings()
+        closed_folder, closed_kept = self.staged(settings)
+        open_folder, open_kept = self.staged(settings)
+        unknown_folder, _ = self.staged(settings)  # a start whose outcome is unknown: no run holds it yet
+        closed = self.held_run(settings, closed_kept)
+        self.held_run(settings, open_kept)
+        runlog.finish(closed.id, "failed")
+        self.assertEqual(attachments.sweep(settings), [closed_folder.name])
+        self.assertEqual((closed_folder.exists(), open_folder.exists(), unknown_folder.exists()), (False, True, True))
+        self.assertEqual(attachments.sweep(settings), [])
+        self.assertEqual(attachments.sweep(EngineSettings(repos=(), time_zone="UTC", state=self.base / "none")), [])
+
+    def test_the_run_log_is_asked_by_the_path_a_run_holds_and_a_refused_start_spares_what_a_run_holds(self):
+        settings = self.settings()
+        mine, mine_kept = self.staged(settings)
+        theirs, theirs_kept = self.staged(settings)
+        run = self.held_run(settings, theirs_kept)
+        self.assertEqual([r.id for r in runlog.holding(str(theirs) + "/")], [run.id])
+        self.assertEqual(runlog.holding(str(mine) + "/"), [])
+        attachments.forget_unheld(settings, {"images": mine_kept}, ["images"])
+        attachments.forget_unheld(settings, {"images": theirs_kept}, ["images"])
+        self.assertEqual((mine.exists(), theirs.exists()), (False, True))
 
 
 class ARunNeedsWhatItsBlocksNeed(Base):

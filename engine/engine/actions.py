@@ -39,6 +39,11 @@ from engine.settings import EngineSettings
 
 Who = ops.Who
 ACTIONS_LOG = "act"
+# What Temporal's answer to a start means it refused it (nothing began); every other status (a timeout, no answer, an
+# error inside it) leaves the start's outcome unknown.
+REFUSED = frozenset({RPCStatusCode.ALREADY_EXISTS, RPCStatusCode.INVALID_ARGUMENT, RPCStatusCode.FAILED_PRECONDITION,
+                     RPCStatusCode.PERMISSION_DENIED, RPCStatusCode.UNAUTHENTICATED, RPCStatusCode.NOT_FOUND,
+                     RPCStatusCode.RESOURCE_EXHAUSTED, RPCStatusCode.OUT_OF_RANGE, RPCStatusCode.UNIMPLEMENTED})
 
 
 @dataclass(frozen=True)
@@ -277,24 +282,19 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
                       who=who, person=person, trigger="manual", data=data, depth=depth)
     run_key = key or workflow_key(checked)
 
-    async def forget() -> None:  # only where the run is known not to exist: its data lists these files
-        await asyncio.to_thread(attachments.forget, settings, given, images)
+    async def forget() -> None:  # only a start Temporal refused: the run that holds the key keeps the earlier try's files
+        await asyncio.to_thread(attachments.forget_unheld, settings, given, images)
 
     try:
         workflow_id = await flow_acts.start_flow(client, start, run_key, once=bool(key))
     except WorkflowAlreadyStartedError:  # a start under a key that starts once: the caller says it (handover)
-        await forget()  # this try's folder is its own: the run that holds the key keeps the earlier try's
+        await forget()
         raise
     except RPCError as e:
-        if e.status == RPCStatusCode.ALREADY_EXISTS:
-            await forget()
-            raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None
-        if not await flow_acts.run_exists(client, start, run_key):
-            await forget()
-        raise
-    except BaseException:
-        if not await asyncio.shield(flow_acts.run_exists(client, start, run_key)):
-            await forget()
+        if e.status in REFUSED:  # Temporal said no: nothing began. Any other (a timeout, no answer) is a doubt: the
+            await forget()  # files stay, and the run log's close (or the upkeep pass) removes them once it shows a run closed
+            if e.status == RPCStatusCode.ALREADY_EXISTS:
+                raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None
         raise
     ops.log_action(settings, who, ACTIONS_LOG, f"{project_id}/{action}" + (f"/{subject}" if subject else ""), None,
                    {"flow": checked.flow, "workflow": workflow_id, "given": given})
