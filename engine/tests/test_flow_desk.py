@@ -589,6 +589,10 @@ class FlowSettingsTest(unittest.TestCase):
         html = pages.flow_settings_html(v, [], settings_mod.EngineSettings(time_zone="UTC"), "tok")
         self.assertIn('<span class="sub-fact">Mondays 06:00 · cost cap $5 · engine or session</span>', html)
         self.assertIn('name="f.limits.budget_usd"', html)
+        self.assertNotIn("why a person chooses it", html)  # no reason given: none shown
+        why = replace(v, triggers=({"schedule": "0 6 * * 1", "chosen": "no event asks for it"}, {"manual": True}))
+        said = pages.flow_settings_html(why, [], settings_mod.EngineSettings(time_zone="UTC"), "tok")
+        self.assertIn("Mondays 06:00: why a person chooses it: no event asks for it", said)
 
     def test_runs_in_offers_the_project_default_and_a_flow_can_go_back_to_it(self):
         C = factory_flow.Change

@@ -378,7 +378,10 @@ says the same role; one that replaces a factory block (`[sdlc] replace`) takes i
   subjects it names); `{"schedule": "0 6 * * 1", "on": "environment", "environments": ["staging"]}` on the one
   environment it names (a schedule starts one run, so it names one subject; a task can't be named by its kinds).
   Without `on`, a trigger acts on the project. One open engine run per subject at a time (by hand or on a
-  schedule); an event's runs are its own.
+  schedule); an event's runs are its own. A schedule says why only a person can choose it with `chosen` (`{"schedule":
+  "0 6 * * 1", "chosen": "no event asks for it"}`): a net under events that leave a gap, or a cadence no event asks
+  for. The Desk shows it beside the cron, every shipped schedule has one (tests/test_values_guard.py), and a project
+  changes the cron as the flow's setting `schedule.<n>`.
 - **Actions** (the catalog's `[actions.*]`, below): what the Desk, `factory engine act` and the API's
   `POST /projects/{project}/act` offer. Each says what it acts on (`on`), its default flow, what it `needs` of its
   port, and the inputs it asks for (`text`, `long`, a `flag` to tick, which the run's data holds as `yes`, or a

@@ -121,6 +121,7 @@ ACTION_INPUT_TYPES = ("text", "long", "choice", "flag")  # flag: ticked ("yes") 
 ACTION_CHOICES = tuple(c.of for c in targets.CHOICES)  # where a choice's options come from
 ACTION_DATA = frozenset({"action", "target"}) | targets.DATA_NAMES  # what a run's data holds besides its inputs
 TRIGGER_KINDS = ("event", "schedule", "manual")
+CHOSEN = "chosen"  # a schedule trigger's reason: why nothing the system knows can stand in for its cron (a person's)
 LIMIT_KEYS = frozenset({"budget_usd", "budget_minutes", "check_retries"})  # the last two: RETIRED_SETTINGS
 # Settings a flow may still carry that are no longer read, and what decides instead: `factory sdlc check` says so, and a
 # flow that has one still loads. Add a row when a setting is removed. One rule now decides whether work runs again: once
@@ -1931,6 +1932,8 @@ def _trigger_problems(triggers: Any, known_events: set[str], cfg: Config | None 
         elif "schedule" in trigger:
             if problem := cron_problem(trigger["schedule"]):
                 found.append(f"{where}: {problem}")
+            if CHOSEN in trigger and not (isinstance(trigger[CHOSEN], str) and trigger[CHOSEN].strip()):
+                found.append(f"{where}: `{CHOSEN}`: why only a person can choose it, in words")
         elif trigger["manual"] is not True:
             found.append(f"{where}: by hand is {{\"manual\": true}}")
     return found
@@ -1945,7 +1948,7 @@ def _on_problems(trigger: dict[str, Any], cfg: Config | None = None) -> list[str
     if target is None:
         return [f"`on`: one of {', '.join(targets.KEYS)}"]
     kind = next(k for k in TRIGGER_KINDS if k in trigger)
-    allowed = {kind, "on"} | ({target.filter} if target.filter else set())
+    allowed = {kind, "on"} | ({target.filter} if target.filter else set()) | ({CHOSEN} if kind == "schedule" else set())
     found = [f"unknown key `{k}`" + (f" (a trigger on {target.key} narrows it with `{target.filter}`)"
                                      if target.filter else "") for k in sorted(set(trigger) - allowed)]
     if target.filter and target.filter in trigger and not (_strs(trigger[target.filter]) and trigger[target.filter]):
