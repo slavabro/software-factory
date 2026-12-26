@@ -247,15 +247,15 @@ def _trust(item: dict[str, Any], form: str) -> str:
     out = f'<p class="note">{trust_words(item.get("trust_lost"))}</p>' if item.get("trust_lost") else ""
     if item.get("asks") != "until-trusted":
         return out
-    streak, after = int(item.get("streak") or 0), int(item.get("trust_after") or 10)
+    streak = int(item.get("streak") or 0)  # the record: the person decides from it, no count does
     out += f'<p class="note">Approved as is {streak} time{"" if streak == 1 else "s"} in a row'
-    if streak >= after and form:
+    if form:
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         return out + (": it can stop asking (D-7). "
                       + confirm_button("flow-change", {"project": item["project"], "process": item["process"],
                                                        "step": item["step"], "f.trusted_since": today}, "Trust it…",
                                        quiet=True) + "</p>")
-    return out + f" (it offers to stop asking after {after})</p>"
+    return out + "</p>"
 
 
 def _answers(item: dict[str, Any], form: str, then: str, drawn: bool = False) -> str:

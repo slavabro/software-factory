@@ -144,7 +144,7 @@ def _entry(project: sdlc.Project, step: dict[str, Any], group: str) -> dict[str,
         entry.update(asks=value.get("asks", "always"), exits=value.get("exits", {}), shows=value.get("shows", ""),
                      outcomes=[o for o in project.catalog.human_outcomes
                                if o != "revise" or "revise" in value.get("exits", {})],
-                     trusted_since=value.get("trusted_since", ""), trust_after=project.catalog.trust_after,
+                     trusted_since=value.get("trusted_since", ""),
                      binds=value.get("binds", "none"),
                      review=dict(value.get("review") or {}),
                      preapproved=dict(value.get("preapproved") or {}))
@@ -3459,7 +3459,7 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
         # failing the same way again is support's to handle when it takes the run: one path to a person, its case
         support = run.executor == "engine" and bool(asks_again(run)) and project.cfg.support.takes(run.process)
         return {"run": run.id, "project": run.project, "process": run.process, "asks": "always", "streak": 0,
-                "trust_after": 0, "trust_lost": None, "name": project.processes[run.process].get("name", run.process),
+                "trust_lost": None, "name": project.processes[run.process].get("name", run.process),
                 "target": run.target, "subject": run.subject, "step": entry["id"], "step_name": entry["name"],
                 "shows": "", "outcomes": asked_outcomes(run.id, entry["id"]), "exits": {}, "since": open_step.begun,
                 "executor": run.executor,
@@ -3471,7 +3471,6 @@ def waiting(project: sdlc.Project, run: runlog.Run) -> dict[str, Any] | None:
         return None
     return {"run": run.id, "project": run.project, "process": run.process, "asks": entry.get("asks", "always"),
             "streak": 0 if entry.get("calls") else runlog.streak(run.project, run.process, entry["id"]),
-            "trust_after": entry.get("trust_after", 10),
             "trust_lost": entry.get("trust_lost"),
             "name": project.processes[run.process].get("name", run.process),
             "target": run.target, "subject": run.subject,

@@ -188,7 +188,9 @@ EFFICIENCY_SOURCES = ("sessions", "runs", "runtime")
 
 @dataclass
 class Practices:
-    addendum_lines: int = 40  # lines of text a project's addendum to a shipped practice may have (docs/designs/practice-rules.md)
+    # lines of text a project's addendum to a shipped practice may have (docs/designs/practice-rules.md)
+    # chosen: how much a reviewer reads on top of a shipped practice is the reviewer's call; no text says it is enough
+    addendum_lines: int = 40
 
 
 @dataclass
@@ -227,12 +229,26 @@ class Dispatch:
 class Limits:
     """`[limits]`: the stop rule's limits on the ruler's numbers, over the line's last `window` tasks (sfactory/limits.py,
     docs/factory-toml.md#limits). Over one, dispatch starts no new task but a fix to the line."""
-    window: int = 20  # the tasks measured: the last ones a delivery flow started
-    lead_hours: int = 8  # the median hours from a task's first start to its last end
-    open_hours: int = 10  # the hours the oldest open change (a delivery run on a task) has been open
-    failed_percent: int = 20  # of the window's delivery runs that ended, the share that failed
-    repeated_percent: int = 30  # of the machine's time on the window's tasks, the share on repeated steps
-    rollout_failed_percent: int = 10  # of the landings, the share whose rollout failed or that a revert undid
+    # The stop rule is the principal's: each limit says what the line may not get worse than, a regression line, not a
+    # norm a task should meet. Each is shown and changed on the Desk, the API and `factory limits`.
+    # the tasks measured: the last ones a delivery flow started
+    # chosen: how many tasks a judgement rests on, against how slowly it notices a change, is the principal's call
+    window: int = 20
+    # the median hours from a task's first start to its last end
+    # chosen: the principal's stop rule: how slow the line may get before it fixes itself first
+    lead_hours: int = 8
+    # the hours the oldest open change (a delivery run on a task) has been open
+    # chosen: the principal's stop rule: how long one change may stay open before the line fixes itself first
+    open_hours: int = 10
+    # of the window's delivery runs that ended, the share that failed
+    # chosen: the principal's stop rule: how many failures the line may carry before it fixes itself first
+    failed_percent: int = 20
+    # of the machine's time on the window's tasks, the share on repeated steps
+    # chosen: the principal's stop rule: how much repeated work the line may carry before it fixes itself first
+    repeated_percent: int = 30
+    # of the landings, the share whose rollout failed or that a revert undid
+    # chosen: the principal's stop rule: how many bad landings the line may carry before it fixes itself first
+    rollout_failed_percent: int = 10
 
 
 @dataclass

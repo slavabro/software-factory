@@ -176,7 +176,7 @@ as a finding on the product's Production page, and the next turn takes stock aga
 trigger `{"event": "rollout.failed", "on": "environment"}` runs on that environment; each is in the action log.
 
 **ASK or AUTO (D-7).** A human step with `asks: until-trusted` asks until the principal trusts it: the inbox shows how
-many times in a row it was approved as is, and from the catalog's `trust_after` (10) offers **Trust it**, a PR adding
+many times in a row it was approved as is, and always offers **Trust it** (the person decides from that record), a PR adding
 `trusted_since: YYYY-MM-DD` to the step (reviewed as code: it changes who is asked). A trusted step approves itself;
 the run log marks that, so a self-approval never counts toward the streak.
 
@@ -281,7 +281,7 @@ The vocabularies every other layer uses. Only what an executor runs is here: a k
 | `asks` | how a human step asks: `always`, `until-trusted`, `never` |
 | `executors` | where a process may run: `session`, `engine` |
 | `human_outcomes` | a human step's exits |
-| `trust_after`, `chain_depth`, `call_depth` | defaults and limits (`call_depth`: how deep flow calls nest) |
+| `chain_depth` | how deep flows starting each other through events may chain: a guard against an event storm |
 | `unattended` | one standing note the engine adds to every agent step it runs: nobody is there to answer, so a question goes under *Open Questions* with a recommended answer |
 | `[resources]`, `[events]` | what a step may touch (shown with it: "Touches production": `production` only the factory's production blocks may touch), the events the factory delivers |
 | `[defaults.<kind>]` | settings a step takes when neither it nor its block sets them |
@@ -1168,7 +1168,7 @@ run (same worktree, branch, budget and run log). The project's flow of that id r
   `{"ok": STEP}`, where the run goes once the called flow passes (it must end in a script step with no `exits`).
 - A call of a flow with one step names that step by the call's `description`.
 - The called flow must take what the caller acts on, or act on the project (then any flow may call it), its blocks must run where the caller runs, a call may not lead
-  back to itself, and calls nest at most `call_depth` (3) deep. Its `triggers`, `limits`, `department` and
+  back to itself (so the flows that exist bound how deep calls nest). Its `triggers`, `limits`, `department` and
   `parallel` are ignored in a call.
 - A decision's trust belongs to the flow that defines the step; a called step is changed in the called flow.
 
