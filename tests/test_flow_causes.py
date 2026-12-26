@@ -7,9 +7,11 @@ import json
 import sys
 import signal
 import tempfile
+import threading
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 
@@ -457,6 +459,52 @@ class SleepTests(Cases):
                 row = runlog.get(run.id).steps[-1]
                 self.assertEqual((row.result, row.cause), want)
                 self.assertEqual(asked, [] if code == 0 else [row.begun])  # since the step began, asked once
+
+    def test_a_lost_script_step_ends_as_a_script_step_not_by_the_agents_contract(self):
+        """The server gave a script try up and its worker is gone (no try ends its row): its end is a script step's,
+        the world's failure or, slept through, interrupted, and HEAD its command moved breaks no agent's contract."""
+        class Died(Exception):
+            pass
+
+        for slept, want in ((False, ("failed", runlog.WORLD)), (True, ("interrupted", ""))):
+            with self.subTest(slept=slept):
+                repo = self.project(process(), "git commit --allow-empty -qm own")  # a script may commit
+                run = runlog.start(SHOP, str(repo), "feature", target="task", subject=f"lost{slept}")
+                asked: list[str] = []
+                with self.merged(repo) as p:
+                    self.to_verify(p, run)
+                    began = outputs.head(Path(run.root))
+                    with self.assertRaises(Died), mock.patch.object(flow, "_close_script", side_effect=Died):
+                        flow.execute(p, run.id, "verify", attempt=1)  # its command ran, then the worker went
+                    self.assertNotEqual(outputs.head(Path(run.root)), began)
+                    ended = flow.end(p, run.id, "verify", "failed", "heartbeat timeout", attempt=1, checked=True,
+                                     cause=runlog.WORLD, lost=lambda begun: (asked.append(begun), slept)[1])
+                row = runlog.get(run.id).steps[-1]
+                self.assertEqual((row.step, row.result, row.cause), ("verify", *want))
+                self.assertNotIn("HEAD moved", ended["outputs"]["note"])
+                self.assertEqual(asked, [row.begun])  # from the step's start, asked once
+
+    def test_a_lost_script_try_still_running_ends_its_own_row_before_the_step_is_ended(self):
+        """The server gave a script try up while its command still runs: the step's end waits for that try, which ends
+        its own row, and says what it recorded; the next attempt begins after both, on a row of its own."""
+        repo = self.project(process(), "exit 1")
+        run = runlog.start(SHOP, str(repo), "feature", target="task", subject="still running")
+        ending: list[dict] = []
+        threads: list[threading.Thread] = []
+        with self.merged(repo) as p:
+            self.to_verify(p, run)
+
+            def lost_meanwhile(pid: int) -> None:  # its command runs, holding the attempt: the step's end is asked now
+                threads.append(threading.Thread(target=lambda: ending.append(flow.end(
+                    p, run.id, "verify", "failed", "heartbeat timeout", attempt=1, checked=True, cause=runlog.WORLD,
+                    lost=lambda begun: False))))
+                threads[0].start()
+
+            ran = flow.execute(p, run.id, "verify", attempt=1, started=lost_meanwhile)
+            threads[0].join()
+        self.assertEqual([(s.step, s.attempt, s.result, s.cause) for s in runlog.get(run.id).steps][-1],
+                         ("verify", 1, "failed", runlog.CHANGE))  # the try's own end: its command failed
+        self.assertEqual((ran["result"], ending[0]["result"], ending[0].get("already")), ("failed", "failed", True))
 
     def test_it_runs_again_after_every_sleep_and_never_ends_for_it(self):
         _, run, nxt = self.interrupted(8)  # no count: however often the machine sleeps

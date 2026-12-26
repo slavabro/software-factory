@@ -287,8 +287,9 @@ class FlowWorkflow:
         except ActivityError as e:
             if not (is_lost(e) and workflow.patched("script-step-lost")):
                 raise  # not a lost heartbeat, or a history from before: the run's outer handler, as it was
-            # a heartbeat that stopped: the machine may have slept through the step; as an agent step does, flow_end
-            # says (the machine's own record of its sleep) whether it ends interrupted (it runs again) or the world's
+            # a heartbeat that stopped: the machine may have slept through the step; as for an agent step, flow_end
+            # ends it as a script step ends (flow.end): interrupted when the machine's record says it slept through
+            # it (it runs again), else the world's; a try still running ends its own row first
             ended = await self._state("flow_end", this.model_copy(update={
                 "result": "failed", "problem": str(e.cause or e)[:500], "cause": WORLD, "lost": True,
                 "gave_up": workflow.now().isoformat(), "checked": True}), FlowStepResult)

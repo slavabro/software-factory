@@ -19,7 +19,8 @@ agent.py), under `flow-<process>` in the state's worktrees and logs.
     flow_check   the agent said it is done: its `after` actions, the step left open, so a failing one goes back to
                  the agent (the workflow's loop), within the run's cost cap
     flow_end     it ends: its `after` actions when the agent succeeded, unless flow_check ran them; a failure's
-                 reason is written to the run's engine log; a discussion's record goes once its work is committed
+                 reason is written to the run's engine log; a discussion's record goes once its work is committed;
+                 also a script step whose flow_exec was lost, ended as a script step ends
     flow_exec    a script step's commands, then the event it announces (every flow listening starts) and the work it
                  hands over (engine/handover.py); a production block's act instead, through the deploy record, once
                  the safety rule lets it
@@ -431,35 +432,26 @@ class FlowActivities:
         """Seconds the machine slept between two run log times, by its record (engine/sleeps.py)."""
         return sleeps.Record(self.settings.state, self.settings.retention_days).slept(_wall(begun), _wall(ended))
 
-    def _slept_through(self, inp: FlowStepInput) -> bool:
-        """Whether the machine slept through this step's open attempt, from its start until the server gave its session
-        up (`gave_up`): a sleep after the loss is not why it was lost. By the machine's record (engine/sleeps.py); where
-        the OS keeps none, it did not, as far as anyone can say."""
-        run = runlog.get(inp.run_id)
-        row = run.open_step if run is not None else None
-        if run is None or row is None or row.step != inp.step:
-            return False
-        return self._asleep(row.begun, inp.gave_up or runlog.now()) > 0
-
-    def _slept_since(self, begun: str) -> bool:
-        """Whether the machine slept since `begun` (a step's start in the run log), by its record."""
-        return sleeps.Record(self.settings.state, self.settings.retention_days).slept(_wall(begun)) > 0
+    def _slept_since(self, begun: str, until: str = "") -> bool:
+        """Whether the machine slept through a step's try: from `begun` (its start in the run log) until it ended
+        (`until`: when the server gave it up, so a sleep after the loss is not why it was lost; none: now, as its
+        commands end). By the machine's record (engine/sleeps.py); where the OS keeps none, it did not, as far as
+        anyone can say."""
+        return self._asleep(begun, until or runlog.now()) > 0
 
     @activity.defn(name="flow_end")
     async def flow_end(self, inp: FlowStepInput) -> FlowStepResult:
-        """Ends the step on its result. A session lost to a timeout (`lost`) the machine slept through ends
-        `interrupted` (no verdict, it runs again); otherwise it is the world's failure, as sent."""
+        """Ends the step on its result. A step whose activity was lost to a timeout (`lost`) ends as its own kind says
+        (flow.end): the machine slept through it, `interrupted` (no verdict, it runs again); else the world's failure."""
         def go() -> FlowStepResult:
-            result, cause, problem = inp.result or "failed", inp.cause, inp.problem
-            slept = inp.lost and self._slept_through(inp)
-            if slept:
-                result, cause = "interrupted", ""
-            elif inp.lost and not sleeps.Record(self.settings.state, self.settings.retention_days).known:
+            problem = inp.problem
+            if inp.lost and not sleeps.Record(self.settings.state, self.settings.retention_days).known:
                 problem = f"{problem}\n(whether the machine slept through it is unknown: this OS keeps no record of sleep)"
+            lost = (lambda begun: self._slept_since(begun, inp.gave_up)) if inp.lost else None
             with merged(inp.ref, inp.run_id) as project:
                 try:
-                    ended = factory_flow.end(project, inp.run_id, inp.step, result, problem, attempt=inp.attempt,
-                                             checked=inp.checked, cause=cause)
+                    ended = factory_flow.end(project, inp.run_id, inp.step, inp.result or "failed", problem,
+                                             attempt=inp.attempt, checked=inp.checked, cause=inp.cause, lost=lost)
                 except factory_flow.FlowError as e:
                     raise _flow_error(e) from None
             discuss.done(inp.run_id, inp.step)  # its work is committed now: the discussion's record goes

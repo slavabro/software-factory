@@ -1108,15 +1108,15 @@ class SleptTimeoutTest(SleptCase):
 
     async def test_a_sleep_that_began_after_the_session_was_lost_is_not_why_it_was_lost(self):
         self.nap = None  # a hang: the machine stayed awake until the server gave the session up
-        real, slept = flow_acts.FlowActivities._slept_through, []
+        real, slept = flow_acts.FlowActivities._slept_since, []
 
-        def then_asleep(acts, inp):  # noqa: ANN001 — the machine sleeps after the loss, before the step's end reads it
+        def then_asleep(acts, begun, until=""):  # noqa: ANN001 — it sleeps after the loss, before the end reads it
             if not slept:  # half a second, over before the rerun (the world's one-second pause here)
                 slept.append(time.time())
                 isolation.slept(slept[0], slept[0] + 0.5)
-            return real(acts, inp)
+            return real(acts, begun, until)
 
-        self.enterContext(mock.patch.object(flow_acts.FlowActivities, "_slept_through", then_asleep))
+        self.enterContext(mock.patch.object(flow_acts.FlowActivities, "_slept_since", then_asleep))
         run = await self.ran()
         self.assertEqual([(s.step, s.result, s.cause) for s in run.steps][0], ("look", "failed", runlog.WORLD))
 

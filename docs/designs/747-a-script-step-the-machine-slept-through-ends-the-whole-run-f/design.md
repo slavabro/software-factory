@@ -113,3 +113,4 @@ Reuse `SleptTimeoutTest` (`heartbeat_timeout_seconds: 10`, `isolation.slept`, `n
 ## Open Questions
 
 - [ ] A `flow_exec` lost before its step row opened makes `flow_end` raise and the run ends `engine` as now. Recommended: leave it, because no step ran and no observed case needs more.
+- [ ] The review's bar found that `flow_end` ended a lost script step by the agent's rules (`_end`: HEAD moved means `contract`, no script round, a second sleep window). Recommended, and built: `flow.end` lets the step's kind decide. A lost script step ends through `_close_script`, the tail `_execute` now shares. The sleep decision for both kinds is made in `flow.end` and `_close_script` from the one window the activity gives (`_slept_since(begun, until)`). This widens the Files table by `plugins/factory/sfactory/flow.py`, `engine/engine/activities/flows.py` and `tests/test_flow_causes.py` (Modify).

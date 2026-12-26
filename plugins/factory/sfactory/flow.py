@@ -623,7 +623,8 @@ def held_folder() -> Path:
 def _one(run_id: str, step: str = "", attempt: int = 0) -> contextlib.AbstractContextManager[int]:
     """One worker at a time on a step attempt (or, with no step, on moving the run on): an engine tries again while the
     first try may still be running (a timeout the machine's sleep caused), and the second must wait, then find it done.
-    Its file goes as it ends (locks.held `gone`): a waiter then locks the path anew and finds the attempt done."""
+    So too the end of a try the server gave up on (`end`, `lost`): a try still running ends its own row first, and the
+    step's next attempt begins only after that end. Its file goes as it ends (locks.held `gone`): a waiter then locks the path anew and finds the attempt done."""
     return locks.held(held_folder() / f"{run_id}.{step}.{attempt}", gone=True)
 
 
@@ -1691,17 +1692,43 @@ def _begin(project: sdlc.Project, run_id: str, step: str, model: str, own_sessio
 
 
 def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str = "",
-        attempt: int = 0, checked: bool = False, cause: str = "") -> dict[str, Any]:
-    """An agent step ends. When the agent says ok, its `after` actions run, and a blocking failure makes it failed.
+        attempt: int = 0, checked: bool = False, cause: str = "",
+        lost: Callable[[str], bool] | None = None) -> dict[str, Any]:
+    """A step ends on the engine's word, not its own commands': an agent step as its session ends, or a step of either
+    kind whose activity the server gave up on (`lost`: whether the machine slept from a time, the step's start, until
+    then, by its record). The step's own kind says how it ends. An agent step: when the agent says ok, its `after`
+    actions run and a blocking failure makes it failed; HEAD that moved breaks its contract (`_end`). A lost script
+    step ends as its commands' own end would (`_close_script`: the world's failure, no HEAD rule, the script's own
+    round). Lost while the machine slept: `interrupted`, no verdict, it runs again. A try of the step still running
+    holds its attempt (`_one`), so this waits for it and says what it recorded.
     `problem`: why it failed, when the caller knows (kept as the step's note, where a person reads it). `checked`: the
     `after` actions already ran (`check`), so they do not run again: the step ends on `result`. `cause`: the failure's
     class where it happened (causes.py: `world`, `budget`, `contract`); none is the change's (`change`)."""
     if result not in ("ok", "failed", "interrupted"):
-        raise FlowError("an agent step ends ok, failed or interrupted (the machine slept through its session)")
+        raise FlowError("a step ends ok, failed or interrupted (the machine slept through it)")
     with _one(run_id, step, attempt):
-        if row := _ended(_reload(run_id), step, attempt):
-            return _recorded(_reload(run_id), row)
+        run = _reload(run_id)
+        if row := _ended(run, step, attempt):
+            return _recorded(run, row)
+        if plan_kind(project, run.process, step) == "script":
+            return _lost_script(project, run, step, attempt, problem, lost)
+        open_step = run.open_step
+        if lost is not None and open_step is not None and open_step.step == step and lost(open_step.begun):
+            result, cause = "interrupted", ""
         return _end(project, run_id, step, result, problem, checked, cause)
+
+
+def _lost_script(project: sdlc.Project, run: runlog.Run, step: str, attempt: int, problem: str,
+                 lost: Callable[[str], bool] | None) -> dict[str, Any]:
+    """A script step whose try the server gave up on, and that no try of it still running ended (its worker gone):
+    its open row ends as its commands' own end would (`_close_script`)."""
+    if lost is None:
+        raise FlowError(f"script step `{step}` ends by its own commands (execute), or when its try was lost")
+    row = run.open_step
+    if row is None or row.step != step or attempt and row.attempt != attempt:
+        raise FlowError(f"step `{step}` (attempt {attempt}) is not the open step of run `{run.id}`")
+    entry = _expect(project, run, step, ("script",))
+    return _close_script(project, run, row, entry, False, problem, [], lost, lost_try=True)
 
 
 def _end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str, checked: bool = False,
@@ -1877,6 +1904,18 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
                                                      failure_lines))
             if ok and (unwritten := gate.unwritten(project.cfg, got[0] if got else None, names, out)):
                 ok, problem = False, "did not write " + ", ".join(unwritten)  # as a file it `makes` that is missing
+    return _close_script(project, run, row, entry, ok, problem, results, slept)
+
+
+def _close_script(project: sdlc.Project, run: runlog.Run, row: runlog.StepRow, entry: dict[str, Any], ok: bool,
+                  problem: str, results: list[dict[str, Any]], slept: Callable[[str], bool] | None,
+                  lost_try: bool = False) -> dict[str, Any]:
+    """A script step's try ends, the one way whether its commands ended (`_execute`) or the server gave the try up
+    (`lost_try`, `end`: the world's failure, as a command a signal from outside stopped): what it left committed, its
+    result (`interrupted` when the machine slept through it, by `slept` from the step's start: no verdict, it runs
+    again), a cause it already had in this run asking a person instead (`_failed_again`, with the script's own round),
+    and its row ended. A script may commit: no HEAD rule (an agent step's, `_end`)."""
+    step = row.step
     # the word is the commands' own account of how they ended: read when they ran, never when a `file` it `makes` is
     # missing (that is the work's failure, which `on_fail` counts)
     word = "" if problem else outputs.read_outcome(outputs.folder(run.id, step, row.attempt))
@@ -1885,7 +1924,7 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
     if ok:
         why = word if word in entry.get("outcomes", ()) and word in (entry.get("exits") or {}) else ""
     else:
-        why = cause(entry, results, "" if commands_ok else word)
+        why = runlog.WORLD if lost_try else cause(entry, results, "" if commands_ok else word)
     result = "ok" if ok else "interrupted" if slept is not None and slept(row.begun) else "failed"
     out = outputs.folder(run.id, step, row.attempt)
     asks = ""
@@ -1899,7 +1938,7 @@ def _execute(project: sdlc.Project, run_id: str, step: str, act: Act | None,
         agentsession.ask(run.id, step, asks, AGAIN)
         result = "asks"
     else:
-        runlog.end(run_id, result, cause="" if result == "interrupted" else why)  # ok: its routed word; no verdict: none
+        runlog.end(run.id, result, cause="" if result == "interrupted" else why)  # ok: its routed word; no verdict: none
     return {"step": step, "ok": ok, "result": result, "asks": asks, "hooks": results, "outputs": found,
             "announce": entry.get("announce", "") if ok else "",
             "events": outputs.read_events(out) if ok else [],
