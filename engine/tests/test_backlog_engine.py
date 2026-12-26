@@ -20,6 +20,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 from functools import partial
@@ -27,7 +28,9 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
 
-from temporalio.client import Client
+from types import SimpleNamespace
+
+from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
@@ -36,7 +39,7 @@ from factory_runtime.testing import local_env
 from engine import attributes
 from engine import attachments, feeds, actions, api, backlog, ops, schedules, tokens
 from engine import reports as engine_reports
-from engine.activities import flows as flow_acts
+from engine.activities import flows as flow_acts, upkeep
 from engine.cli import COMMANDS, parser
 from engine.factory import report_model, report_page, runlog
 from engine.factory import bindings as factory_bindings
@@ -466,6 +469,27 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
                         await actions.act(self.client, self.settings, PROJECT, "task.capture", given=given)
             self.assertEqual(len(folders()), 5)  # a start Temporal refused took only its own back
 
+    async def test_the_upkeep_pass_asks_temporal_whether_a_start_may_still_make_a_run(self):
+        async with self.worker:
+            await self.current()
+            await self.tracker_has_the_plan()
+            made = await actions.act(self.client, self.settings, PROJECT, "task.capture", given={"ask": "waits at approve"})
+            await self.result(made.workflow_id)  # the run has ended its workflow (it waits for an answer as a record)
+            ended = await upkeep.may_begin(self.client, made.workflow_id, 0.0)
+            unknown = await upkeep.may_begin(self.client, "flow/none/never-made", 0.0)
+            unmarked = await upkeep.may_begin(self.client, "", 0.0)
+        self.assertEqual((ended, unknown, unmarked), (False, False, False), "ended; never made; no id")
+
+        class Open:  # an open execution that began at 1000
+            def get_workflow_handle(self, workflow):
+                async def describe():
+                    return SimpleNamespace(status=WorkflowExecutionStatus.RUNNING,
+                                           start_time=dt.datetime.fromtimestamp(1000, dt.timezone.utc))
+                return SimpleNamespace(describe=describe)
+
+        self.assertTrue(await upkeep.may_begin(Open(), "flow/x/y", 900.0))  # begun after the files were staged
+        self.assertFalse(await upkeep.may_begin(Open(), "flow/x/y", 1100.0))  # an earlier run of a reused id
+
     async def test_a_task_from_your_words_is_drafted_redrafted_on_your_note_and_made_when_you_approve(self):
         async with self.worker:
             await self.current()
@@ -481,7 +505,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             [started] = runlog.open_runs()
             self.assertEqual((first.run, first.destination),
                              (started.id, {"kind": "run", "project": PROJECT, "flow": first.plan.flow, "run": started.id}))
-            with mock.patch.object(actions.factory_runlog, "of_workflow", return_value=None):  # not recorded yet
+            with mock.patch.object(actions.factory_runlog, "started_by", return_value=None):  # not recorded yet
                 unrecorded = await actions.act(self.client, self.settings, PROJECT, "task.capture",
                                                given={"ask": "not on record yet"})
             self.assertEqual((unrecorded.run, unrecorded.destination), ("", None))

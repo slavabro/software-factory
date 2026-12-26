@@ -985,6 +985,12 @@ def coalesced(ref: FlowRef) -> bool:
         return bool(project.processes.get(ref.process, {}).get("coalesce"))
 
 
+async def workflow_of(ref: FlowRef, key: str) -> str:
+    """The id `start_flow` starts the flow `ref` names under for `key` (a coalesced flow's is its one)."""
+    one = await asyncio.to_thread(coalesced, ref)
+    return f"{ref.workflow_prefix}/{ONE if one else key}"
+
+
 async def start_flow(client: Client, inp: FlowInput, key: str, once: bool = False) -> str:
     """Start a flow run under `flow/<repo>/<process>/<key>`; the id is free to reuse once that run has closed, unless
     `once`: then a second start under it (an event sent again) is refused by Temporal for as long as it keeps the

@@ -954,12 +954,14 @@ class Steps(unittest.TestCase):
         here = self.base / "1.png"
         here.write_bytes(b"\x89PNG\r\n\x1a\n")
         good = {"name": "shot.png", "path": str(here)}
-        for kept, listed in ((json.dumps([good]), [("shot.png", str(here))]),
-                             ("", []), ("not json", []), ("{}", []), ('"text"', []), ("[1, \"a\", null]", []),
-                             (json.dumps([{"name": "x"}]), []),  # no path
-                             (json.dumps([{"path": str(here)}]), []),  # no name
-                             (json.dumps([{"name": "gone.png", "path": str(self.base / "gone.png")}]), []),  # file gone
-                             (json.dumps([{"name": "n", "path": 7}]), [])):
+        for kept, listed in ((json.dumps([good]), ([("shot.png", str(here))], [])),
+                             ("", ([], [])), ("not json", ([], [])), ("{}", ([], [])), ('"text"', ([], [])),
+                             ("[1, \"a\", null]", ([], [])),
+                             (json.dumps([{"name": "x"}]), ([], [])),  # no path
+                             (json.dumps([{"path": str(here)}]), ([], [])),  # no name
+                             (json.dumps([good, {"name": "gone.png", "path": str(self.base / "gone.png")}]),
+                              ([("shot.png", str(here))], ["gone.png"])),  # file gone: said, not dropped
+                             (json.dumps([{"name": "n", "path": 7}]), ([], []))):
             self.assertEqual(steps._images(kept), listed, kept)
 
     def test_the_cli_sends_each_image_file_with_a_task_from_your_words(self):

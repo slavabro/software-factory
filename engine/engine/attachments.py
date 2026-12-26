@@ -3,16 +3,18 @@
 The field's value is a JSON list of `{"name", "type", "data"}` (data: base64). The action's check opens it (type, size);
 starting the run writes each image to a folder of its own under the state and puts only `{"name", "type", "size",
 "path"}` in the run's data and the action log; the folder goes when the run closes, however it ends (`forget`), and
-any a closed run left is removed by the upkeep pass (`sweep`: the run log says which run closed). Nothing else keeps an
-image."""
+any a closed run left is removed by the upkeep pass (`sweep`: the run log says which run closed). A folder no run
+holds is a start's: it carries the workflow id and the time it was staged (`START`), and the pass asks Temporal whether
+that start still may make a run (`sweep`'s `may_begin`); when it can't, the folder goes. Nothing else keeps an image."""
 from __future__ import annotations
 
 import base64
 import binascii
 import json
 import shutil
+import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from engine import hooks
@@ -23,6 +25,7 @@ KIND = sdlc.IMAGES_KIND  # the catalog's input type (the SDLC's vocabulary owns 
 SIGNATURES = {  # each type the agent can read, and how a file of it begins
     "image/png": (b"\x89PNG\r\n\x1a\n",), "image/jpeg": (b"\xff\xd8\xff",), "image/gif": (b"GIF87a", b"GIF89a"),
     "image/webp": (b"RIFF",)}
+START = "start.json"  # in each folder: {"workflow", "staged"}: the start the files were written for
 EXTENSION = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 
 
@@ -76,12 +79,13 @@ def read(value: str) -> list[tuple[str, str, bytes]]:
     return out
 
 
-def stage(settings: EngineSettings, value: str) -> str:
-    """Write the images to a folder of their own and return what the run's data keeps of them: a JSON list of
-    `{"name", "type", "size", "path"}` (no bytes)."""
+def stage(settings: EngineSettings, value: str, workflow: str = "") -> str:
+    """Write the images to a folder of their own, marked with the `workflow` id they are staged for (and when), and
+    return what the run's data keeps of them: a JSON list of `{"name", "type", "size", "path"}` (no bytes)."""
     images = read(value)
     folder = settings.state / "attachments" / uuid.uuid4().hex
     folder.mkdir(parents=True)
+    (folder / START).write_text(json.dumps({"workflow": workflow, "staged": time.time()}))
     kept = []
     for n, (name, kind, raw) in enumerate(images, 1):
         path = folder / f"{n}{EXTENSION[kind]}"
@@ -124,15 +128,31 @@ def forget_unheld(settings: EngineSettings, data: Mapping[str, str], names: list
                 shutil.rmtree(folder, ignore_errors=True)
 
 
-def sweep(settings: EngineSettings) -> list[str]:
-    """Remove each folder whose run the run log shows closed (the one net for a close that could not remove it); a
-    folder no run holds yet is a start still being made, and one a run still has open is that run's. Returns what
-    went."""
+def _start(folder: Path) -> tuple[str, float] | None:
+    """The (workflow, staged time) a folder was marked with; None when it has no readable mark."""
+    try:
+        mark = json.loads((folder / START).read_text())
+        return str(mark["workflow"]), float(mark["staged"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def sweep(settings: EngineSettings, may_begin: Callable[[str, float], bool]) -> list[str]:
+    """Remove each folder that no run can need. One a run holds goes when every run holding it has closed (the net
+    for a close that could not remove it). One no run holds is a start's: `may_begin(workflow, staged)` says whether
+    that start (the workflow id, staged at that time) may still make a run (Temporal has an open run of the id that
+    began after the folder was staged); when it can't (it was never made, or it ended with no run holding the files),
+    the folder goes. A folder with no mark is held to the same: nothing says its start may begin. Returns what went."""
     root = settings.state / "attachments"
     went = []
     for folder in sorted(root.iterdir()) if root.is_dir() else []:
         held = runlog.holding(str(folder.resolve()) + "/")
-        if held and all(run.ended for run in held):
+        if held:
+            gone = all(run.ended for run in held)
+        else:
+            mark = _start(folder)
+            gone = mark is None or not may_begin(*mark)
+        if gone:
             shutil.rmtree(folder, ignore_errors=True)
             went.append(folder.name)
     return went

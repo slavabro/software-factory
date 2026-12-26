@@ -34,6 +34,9 @@ class Intake(unittest.TestCase):
         self.assertIn("- shot.png: /state/attachments/ab/1.png", shown)
         self.assertLess(shown.index("let me filter"), shown.index("shot.png"))
         self.assertLess(shown.index("shot.png"), shown.index("What a task's fields may hold"))
+        lost = intake.backlog_text("let me filter", TASKS, KINDS, PLANS, "", gone=["old.png"])
+        self.assertIn("Not kept any more", lost)
+        self.assertIn("old.png", lost)
 
     def test_the_agent_reads_every_task_whole(self):
         """backlog.md is a file the agent reads: every closed task and every body, whole."""

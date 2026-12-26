@@ -297,9 +297,9 @@ class ImagesLiveAsLongAsTheirRun(Base):
 
     PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
 
-    def staged(self, settings: EngineSettings) -> tuple[Path, str]:
-        """A folder of staged images, and what a run's data keeps of it."""
-        kept = attachments.stage(settings, attachments.encode([("shot.png", "image/png", self.PNG)]))
+    def staged(self, settings: EngineSettings, workflow: str = "flow/x/start-1") -> tuple[Path, str]:
+        """A folder of staged images (for the start of `workflow`), and what a run's data keeps of it."""
+        kept = attachments.stage(settings, attachments.encode([("shot.png", "image/png", self.PNG)]), workflow)
         [image] = attachments.listed(kept)
         return Path(str(image["path"])).parent, kept
 
@@ -336,10 +336,39 @@ class ImagesLiveAsLongAsTheirRun(Base):
         closed = self.held_run(settings, closed_kept)
         self.held_run(settings, open_kept)
         runlog.finish(closed.id, "failed")
-        self.assertEqual(attachments.sweep(settings), [closed_folder.name])
+        asked = []
+
+        def may_begin(workflow: str, staged: float) -> bool:
+            asked.append(workflow)
+            return True  # Temporal has an open run of this start that began after the files were staged
+
+        self.assertEqual(attachments.sweep(settings, may_begin), [closed_folder.name])
         self.assertEqual((closed_folder.exists(), open_folder.exists(), unknown_folder.exists()), (False, True, True))
-        self.assertEqual(attachments.sweep(settings), [])
-        self.assertEqual(attachments.sweep(EngineSettings(repos=(), time_zone="UTC", state=self.base / "none")), [])
+        self.assertEqual(asked, ["flow/x/start-1"])  # only the folder no run holds was asked about
+        self.assertEqual(attachments.sweep(settings, may_begin), [])
+        self.assertEqual(attachments.sweep(EngineSettings(repos=(), time_zone="UTC", state=self.base / "none"),
+                                           may_begin), [])
+
+    def test_a_start_that_never_made_a_run_loses_its_folder_and_one_that_may_still_begin_keeps_it(self):
+        settings = self.settings()
+        never, _ = self.staged(settings, "flow/x/never")
+        began, _ = self.staged(settings, "flow/x/began")
+        unmarked, _ = self.staged(settings)
+        (unmarked / attachments.START).unlink()  # a folder with no mark: nothing says its start may begin
+        self.assertEqual(attachments.sweep(settings, lambda workflow, staged: workflow == "flow/x/began"),
+                         sorted([never.name, unmarked.name]))
+        self.assertEqual((never.exists(), began.exists(), unmarked.exists()), (False, True, False))
+
+    def test_a_run_is_found_by_its_temporal_run_id_not_by_a_workflow_id_a_later_run_reused(self):
+        settings = self.settings()
+        first = runlog.start(PROJECT, settings.repos[0], "restart", target="task", subject="T-1", executor="engine",
+                             workflow="flow/x/task-T-1", execution="exec-1")
+        runlog.finish(first.id, "ok")
+        second = runlog.start(PROJECT, settings.repos[0], "restart", target="task", subject="T-1", executor="engine",
+                              workflow="flow/x/task-T-1", execution="exec-2")
+        self.assertEqual(runlog.started_by("exec-1").id, first.id)
+        self.assertEqual(runlog.started_by("exec-2").id, second.id)
+        self.assertIsNone(runlog.started_by("exec-3"))  # a start whose run is not recorded yet is not the earlier one
 
     def test_the_run_log_is_asked_by_the_path_a_run_holds_and_a_refused_start_spares_what_a_run_holds(self):
         settings = self.settings()

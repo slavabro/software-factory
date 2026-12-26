@@ -272,15 +272,17 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
     ref = _project(settings, project_id)
     target = factory_targets.BY_KEY[checked.target]
     given = dict(checked.given)
+    run_key = key or workflow_key(checked)
+    flow_ref = ref.model_copy(update={"process": checked.flow})
     for i in checked.inputs:  # images are written for the run and the run keeps where, never the bytes
         if i.type == attachments.KIND and given.get(i.name):
-            given[i.name] = await asyncio.to_thread(attachments.stage, settings, given[i.name])
+            given[i.name] = await asyncio.to_thread(attachments.stage, settings, given[i.name],
+                                                    await flow_acts.workflow_of(flow_ref, run_key))
     data = {**(extra or {}), "action": action, "target": target.key, **({target.data: subject} if subject else {}),
             **{k: v for k, v in given.items() if v}}
     images = [i.name for i in checked.inputs if i.type == attachments.KIND]
-    start = FlowInput(ref=ref.model_copy(update={"process": checked.flow}), target=target.key, subject=subject,
+    start = FlowInput(ref=flow_ref, target=target.key, subject=subject,
                       who=who, person=person, trigger="manual", data=data, depth=depth)
-    run_key = key or workflow_key(checked)
 
     async def forget() -> None:  # only a start Temporal refused: the run that holds the key keeps the earlier try's files
         await asyncio.to_thread(attachments.forget_unheld, settings, given, images)
@@ -301,7 +303,9 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
     if refused := await flow_acts.started(client, workflow_id):  # the run was rejected: it holds nothing
         await forget()
         raise ops.OpError(f"{checked.flow} did not start: {refused}")
-    made = await asyncio.to_thread(factory_runlog.of_workflow, workflow_id)
+    # the run this start made, by Temporal's run id: a workflow id reused after an earlier run closed is not that run
+    execution = (await client.get_workflow_handle(workflow_id).describe()).run_id
+    made = await asyncio.to_thread(factory_runlog.started_by, execution)
     return Acted(plan=checked, workflow_id=workflow_id, run=made.id if made else "")
 
 
