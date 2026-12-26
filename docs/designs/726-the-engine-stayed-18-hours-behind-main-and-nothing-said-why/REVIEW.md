@@ -20,14 +20,14 @@
 ## New Files
 
 - `engine/engine/rescue.py`
-  `Reason`, `Verdict`, `judge` (the old `rescue`, one reason per cause, CI judged by the repo's own gate), `explain` (the feed's message on the "engine behind" finding)
+  `Reason`, `Verdict`, `judge` (the old `rescue`, one reason per cause, CI judged by the repo's own gate), `explain` (the rescue's last verdict on the "engine behind" finding)
 - `engine/tests/test_rescue.py`
   one test per `Reason`; each through the Desk finding; the 25 Dec replay; plumbing red ships, gating red holds
 
 ## Modified Files
 
 - `engine/engine/feedkinds.py`
-  `rescue` and its body leave; `_delivery_read` calls `rescue.judge` and puts the verdict's line first in the feed's message
+  `rescue` and its body leave; `_delivery_read` calls `rescue.judge` and puts the verdict's line first in the feed's message and keeps it apart as `FeedResult.verdict`
 - `engine/engine/ops.py`
   `snapshot` reads the delivery feed's message and passes each repo's problem through `rescue.explain`, so the Desk, API and CLI say the reason
 - `plugins/factory/sfactory/engine.py`

@@ -16,10 +16,10 @@ calls plumbing blocks shipping for ever), keeps a retired build's worker log for
 
 | # | File | Action | Description |
 |---|---|---|---|
-| 1 | `engine/engine/rescue.py` | Create | `Reason`, `Verdict`, `judge` (the old `rescue`, one reason per cause, CI judged by the repo's own gate), `explain` (the feed's message on the "engine behind" finding) |
-| 2 | `engine/engine/feedkinds.py` | Modify | `rescue` and its body leave; `_delivery_read` calls `rescue.judge` and puts the verdict's line first in the feed's message |
-| 3 | `engine/engine/ops.py` | Modify | `snapshot` reads the delivery feed's message and passes each repo's problem through `rescue.explain`, so the Desk, API and CLI say the reason |
-| 4 | `plugins/factory/sfactory/engine.py` | Modify | `READS_CODE` also prints the repo's `[ci]`; `source_reads` (the one runner of the source's code) returns it, `newer_reads` is its yes/no; `retire` moves the worker log to `logs/retired/`; `prune_retired_logs` |
+| 1 | `engine/engine/rescue.py` | Create | `Reason`, `Verdict`, `judge` (the old `rescue`, one reason per cause, CI judged by the repo's own gate), `explain` (the rescue's last verdict on the "engine behind" finding) |
+| 2 | `engine/engine/feedkinds.py` | Modify | `rescue` and its body leave; `_delivery_read` calls `rescue.judge` and puts the verdict's line first in the feed's message and keeps it apart as `FeedResult.verdict` |
+| 3 | `engine/engine/ops.py` | Modify | `snapshot` reads the delivery feed's `verdict` and passes each repo's problem through `rescue.explain`, so the Desk, API and CLI say the reason |
+| 4 | `plugins/factory/sfactory/engine.py` | Modify | `READS_CODE` also prints the repo's CI fields (`merge_settings.ci_fields`, run by the source's code, in its own try: the exit code alone says it reads); `source_reads` (the one runner of the source's code) returns them as `SourceRead.ci`, or `None` with `ci_problem`, `newer_reads` is its yes/no; `retire` moves the worker log to `logs/retired/`; `prune_retired_logs` |
 | 5 | `engine/engine/activities/upkeep.py` | Modify | the upkeep pass (`sweep_test_servers`) calls `prune_retired_logs` at `settings.retention_days` |
 | 6 | `engine/engine/watch.py` | Modify | a rollout is news by its id: told ids are kept (bounded by the retention), seeded from the old `failed`/`healthy` memory when `told` is absent, a read that widens sends none twice; `watch` passes the retention |
 | 7 | `engine/tests/test_rescue.py` | Create | one test per `Reason`; each through the Desk finding; the 25 Dec replay; plumbing red ships, gating red holds |
@@ -27,9 +27,13 @@ calls plumbing blocks shipping for ever), keeps a retired build's worker log for
 | 9 | `engine/tests/test_production_flows.py` | Modify | same rollout twice is one event; interleaved times both sent; a wide read after a narrow one sends nothing; the bounded-memory test follows the retention |
 | 10 | `engine/tests/test_flow_engine.py` | Modify | the upkeep sweep prunes retired worker logs at the settings' retention |
 | 11 | `tests/test_engine_install.py` | Modify | `retire` keeps the log; `prune_retired_logs`; `source_reads` returns the repo's `[ci]` from the one subprocess `newer_reads` already ran |
-| 12 | `engine/engine/schedules.py` | Modify | `Committed.source_ci`: a behind repo's `[ci]` as the source's code read it, kept with the read per repo and source commit; `_read_committed` calls `install.source_reads` |
+| 12 | `engine/engine/schedules.py` | Modify | `Committed.source_ci`: a behind repo's CI fields as the source's code read them, kept with the read per repo and source commit; `_read_committed` calls `install.source_reads` |
 | 13 | `engine/tests/test_ops.py` | Modify | the patch of `install.newer_reads` in `schedules` becomes one of `install.source_reads` |
 | 14 | `docs/designs/engine.md` | Modify | the rescue paragraph (D-52): the reasons, the repo's own CI gate, the message; production events: told ids; retired logs |
+| 15 | `plugins/factory/sfactory/merge/settings.py` | Modify | `ci_fields`: the one mapping of `[ci]` to the CI verdict's policy fields; `policy` builds on it, and `READS_CODE` runs the source's own copy |
+| 16 | `engine/engine/models.py` | Modify | `FeedResult.verdict`: the rescue's line, kept apart from the feed's news |
+| 17 | `engine/engine/workflows/feed.py` | Modify | the feed's `status` query returns the verdict |
+| 18 | `engine/engine/feeds.py` | Modify | `FeedView.verdict`, read by `ops.snapshot` |
 
 No rules file (skills, `.factory.toml`, `.factory/`) changes. No store is added or versioned: `stores.py` is untouched.
 
@@ -80,33 +84,37 @@ only value that starts a deploy; `level` (every repo reads) is not a hold; the o
 | `repo` | 3: refused by the source's code too | the deploy source's code refuses the repo too: its own settings are at fault |
 | `nohead` | 4a: the source has no head | the deploy source has no commit |
 | `current` | 4b: head is what runs | the engine runs the deploy source's newest commit |
-| `gate` | new | the deploy source's code could not read the repo's CI gate: <error> |
+| `gate` | new | the deploy source's own CI settings cannot be read: <why> |
 | `github` | 5: CI could not be read | GitHub could not be read: <error> |
 | `unpassed` | 6a: nothing newer passed | no commit past <running> has passed its checks (gate <name or "every check">, <n> plumbing; newest first: <sha> <state> ...) |
-| `tried` | 6b: that commit was tried | <sha> was already deployed once (<deploy id>): a person decides |
+| `tried` | 6b: that commit was tried | <sha> was already deployed once (<deploy id>, <state>): a person decides |
 | `history` | 7: not a descendant | the running commit is not in <sha>'s history |
-| `busy` | the unlisted exit: `DeployError` | a deploy of <sha> cannot start: <error> |
+| `busy` | the unlisted exit: `DeployError`; a deploy of the commit running | a deploy of <sha> cannot start: <error>, or is under way (<deploy id>) |
 | `shipping` | ships | <project> is ahead of the engine: deploying <sha> (<deploy id>) |
 
 Count, once: eight `return []` statements, ten causes, twelve values (the ten, `gate`, `shipping`); one (`level`) says
 nothing and one (`shipping`) starts work.
 
 **The cause, fixed.** The rescue judges CI with the deploy source's own `[ci] gate` and `[ci] plumbing`
-(`deploy_releases.Policy(gate_check=gate, non_gating=plumbing)`, the two fields CI's verdict depends on:
-`deploy_releases._SETTLED`'s key is `(gate_check, non_gating)`), the same `judge` delivery uses. It gets them from
-`schedules.read_committed(source.root)`, the one kept read of a repo per commit and per source commit: a source the
-running build reads gives `cfg.ci`; a source it refuses (the case here) gives `Committed.source_ci`, which the **one
-runner of the source's code** returned. That runner is `install.newer_reads`' subprocess (`READS_CODE`): it now also
-prints the repo's `[ci]`, `install.source_reads` returns it, and `newer_reads` is its yes/no. So there is no second way
+through the policy delivery compiles (`merge_settings.policy`), the same `judge` delivery uses. One function maps `[ci]`
+to the fields CI's verdict depends on (`merge_settings.ci_fields`: `gate_check`, `non_gating`; the key of
+`deploy_releases._SETTLED`), and `policy` builds on it, so the two never judge by different policies. The rescue gets it
+from `schedules.read_committed(source.root)`, the one kept read of a repo per commit and per source commit: a source the
+running build reads gives `merge_settings.policy(cfg)`; a source it refuses (the case here) gives
+`Committed.source_ci`, which the **one runner of the source's code** returned. That runner is `install.newer_reads`'
+subprocess (`READS_CODE`): after its read, in its own try, it prints `ci_fields` as the source's code maps them (or why
+not); `install.source_reads` returns it (`SourceRead.ci`, `ci_problem`), and `newer_reads` is its yes/no, which rests on
+the exit code alone, so a source whose `[ci]` has been reshaped is still "ahead", never "the repo's own mistake". So there is no second way
 to run the source's code, no second subprocess and no second cache: one process, kept by the key `read_committed`
-already has (the repo's commit and the source's). A source whose settings cannot be read at all is `gate`: a fact,
+already has (the repo's commit and the source's). A source whose CI fields cannot be had (no read, a bad print, a field this build's policy predates) is `gate`: a fact,
 never a default policy. No setting is added: the gate is the repo's own.
 
-**One owner, every face.** The reason is `FeedResult.message` of the delivery feed (`feed/machine/delivery`): the
-feed workflow keeps it, and `engine.feeds` (the Desk, the API's `/engine/feeds`, `factory engine feeds`) already shows
-it. `rescue.explain(problem, message)` puts that same message on the repo's "engine behind" finding (`Problem.detail`
-and `fix`), which `engine.snapshot` builds for the Desk's engine page, the API's repo read and `factory engine status`.
-No store, no copy: the finding says what the feed says.
+**One owner, every face.** The reason is the delivery feed's result (`feed/machine/delivery`): its line leads
+`FeedResult.message`, which `engine.feeds` (the Desk, the API's `/engine/feeds`, `factory engine feeds`) already shows,
+and is also kept apart as `FeedResult.verdict` (the feed workflow's `status` query, `FeedView.verdict`), so the news of
+other products never stands for it. `rescue.explain(problem, verdict)` puts that verdict, and nothing when there is none,
+on the repo's "engine behind" finding (`Problem.detail` and `fix`), which `engine.snapshot` builds for the Desk's engine
+page, the API's repo read and `factory engine status`. No store, no copy: the finding says what the feed says.
 
 **Code over agent / a flow.** No agent step: the judgement is code from state. Delivery stays the flow-bound feed;
 this adds no process, only types its outcome.
@@ -201,13 +209,10 @@ def judge(settings: EngineSettings) -> Verdict:
     if head == running:
         return Verdict(Reason.CURRENT, head, f"the engine runs the deploy source's newest commit {head[:7]}")
     own = schedules.read_committed(source.root)  # the source's own settings: kept per commit, read by its code when this build can't
-    if own.cfg is not None:
-        gate, plumbing = own.cfg.ci.gate, tuple(own.cfg.ci.plumbing)
-    elif own.source_ci is not None:
-        gate, plumbing = own.source_ci.gate, own.source_ci.plumbing
-    else:
-        return Verdict(Reason.GATE, detail=f"the deploy source's own CI settings cannot be read: {own.problem}")
-    policy = deploy_releases.Policy(gate_check=gate, non_gating=plumbing)
+    policy = _policy(own)
+    if isinstance(policy, str):
+        return Verdict(Reason.GATE, detail=f"the deploy source's own CI settings cannot be read: {policy}")
+    gate, plumbing = policy.gate_check, policy.non_gating
     try:
         found = deploy_releases.merges(source.root, source.branch(), policy, running=(running,) if running else ())
     except Exception as e:  # noqa: BLE001 — GitHub unreachable or `gh` missing: said, and read again at the next read
@@ -218,8 +223,11 @@ def judge(settings: EngineSettings) -> Verdict:
         return Verdict(Reason.UNPASSED, detail=f"no commit past {(running or 'none')[:7]} has passed its checks "
                                                f"(gate {gate or 'every check'}, {len(plumbing)} plumbing; newest first: {newest})")
     tried = next((d for d in enginedeploy.newest(settings.state) if d.commit == passed), None)
+    if tried is not None and tried.state == "running":  # the deploy goes as planned: nothing for a person yet
+        return Verdict(Reason.BUSY, passed, f"a deploy of {passed[:7]} is under way ({tried.deploy_id})")
     if tried is not None:
-        return Verdict(Reason.TRIED, passed, f"{passed[:7]} was already deployed once ({tried.deploy_id}): a person decides what comes of it")
+        return Verdict(Reason.TRIED, passed, f"{passed[:7]} was already deployed once ({tried.deploy_id}, {tried.state}): "
+                                             f"a person decides what comes of it")
     if running and enginesource.git(source.root, "merge-base", "--is-ancestor", running, passed).returncode:
         return Verdict(Reason.HISTORY, passed, f"the running commit {running[:7]} is not in {passed[:7]}'s history")
     try:
@@ -232,13 +240,27 @@ def judge(settings: EngineSettings) -> Verdict:
     return Verdict(Reason.SHIPPING, passed, f"{', '.join(behind)} is ahead of the engine: deploying {passed[:7]} ({run.deploy_id})")
 
 
-def explain(problem: schedules.Problem | None, said: str) -> schedules.Problem | None:
-    """An "engine behind" finding with what the delivery feed last said (its result message: the rescue's line first);
-    any other finding, and a feed that has said nothing, are unchanged."""
-    if problem is None or problem.kind != schedules.BEHIND or not said:
+def _policy(own: schedules.Committed) -> deploy_releases.Policy | str:
+    """The policy CI's verdict is judged by: `merge_settings.policy` when this build reads the settings, else the fields
+    the deploy source's code mapped them to (`ci_fields`); else why it cannot be had (`gate`, never a default policy)."""
+    if own.cfg is not None:
+        return merge_settings.policy(own.cfg)
+    if own.source_ci is None:
+        return str(own.problem.detail if own.problem else "no read of its settings")
+    if own.source_ci.ci is None:
+        return own.source_ci.ci_problem or "the deploy source's code did not say them"
+    try:  # through JSON a tuple is a list; a field this build's policy predates is said, never dropped
+        return deploy_releases.Policy(**{k: tuple(v) if isinstance(v, list) else v for k, v in own.source_ci.ci.items()})
+    except TypeError as e:
+        return f"the deploy source's CI policy has a field this build cannot judge by: {e}"
+
+
+def explain(problem: schedules.Problem | None, verdict: str) -> schedules.Problem | None:
+    """An "engine behind" finding with the rescue's last verdict (`Verdict.line`, kept by the delivery feed apart from
+    its news: `FeedResult.verdict`); any other finding, and no verdict, are unchanged."""
+    if problem is None or problem.kind != schedules.BEHIND or not verdict:
         return problem
-    return replace(problem, detail=f"{problem.detail} | The delivery feed's last read: {said}",
-                   fix=f"{problem.fix} Why it has not shipped: {said}")
+    return replace(problem, detail=f"{problem.detail} | {verdict}", fix=f"{problem.fix} Why it has not shipped: {verdict}")
 ```
 
 ```python
@@ -248,27 +270,25 @@ def explain(problem: schedules.Problem | None, said: str) -> schedules.Problem |
 async def _delivery_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[FeedResult, list[EmitInput]]:
     """Each environment whose next release ships by itself starts its rollout, then production's changes are sent as
     events (watch.py). A pull, a push and a full read are the same read: what each product is now. A product ahead of
-    the engine is shipped to it first (`rescue`), or the reason it is not is the read's message, first."""
+    the engine is shipped to it first (`rescue`), or the reason it is not is the read's message, first; the verdict is also kept apart from the news (`FeedResult.verdict`)."""
     verdict = await asyncio.to_thread(rescue.judge, ctx.settings)
     said = [verdict.line] if verdict.line else []
     said += await delivery.deliver(ctx.client, ctx.settings, ctx.readings)
     said += await watch.watch(ctx.client, ctx.settings, ctx.readings)
-    return FeedResult(ok=True, changed=len(said), message="; ".join(said[:3])), []
+    return FeedResult(ok=True, changed=len(said), message="; ".join(said[:3]), verdict=verdict.line), []
 ```
 
 ```python
-# engine/engine/ops.py  (snapshot: the repos are explained with what the delivery feed last said; the helper is new,
+# engine/engine/ops.py  (snapshot: the repos are explained with the rescue's last verdict, kept by the delivery feed; the helper is new,
 # above `snapshot`; `replace` is already imported from dataclasses in this file, else add it)
-async def _delivery_said(client: Client, settings: EngineSettings) -> str:
-    """What the delivery feed last said (its result's message, the one every face reads); "" when it has said nothing or
-    the server cannot be asked."""
-    from engine import feedkinds
-
+async def _rescue_verdict(client: Client, settings: EngineSettings) -> str:
+    """The engine rescue's last verdict, as the delivery feed keeps it apart from its news (`FeedResult.verdict`); ""
+    when it has none (every repo read) or the server cannot be asked."""
     try:
         views = await feed_views(client, settings)
     except RPCError:
         return ""
-    return next((v.message for v in views if v.kind == "delivery" and v.subject == feedkinds.MACHINE), "")
+    return next((v.verdict for v in views if v.kind == "delivery" and v.subject == MACHINE), "")
 
 
 async def snapshot(client: Client, settings: EngineSettings) -> EngineSnapshot:
@@ -283,8 +303,8 @@ async def snapshot(client: Client, settings: EngineSettings) -> EngineSnapshot:
     known = frozenset(d for d, _ in names)
     repos = await asyncio.to_thread(lambda: tuple(_repo_view(settings, entry, by_id, known)
                                                   for entry in settings.repos))
-    said = await _delivery_said(client, settings)
-    repos = tuple(replace(r, problem=rescue.explain(r.problem, said)) for r in repos)
+    verdict = await _rescue_verdict(client, settings)
+    repos = tuple(replace(r, problem=rescue.explain(r.problem, verdict)) for r in repos)
     built = await builds(client)
     return EngineSnapshot(
         settings=settings,
@@ -306,23 +326,42 @@ from sfactory import config, flow
 cfg = config.load_ref(sys.argv[2], sys.argv[3])
 with flow.at_ref(sys.argv[2], sys.argv[3]):
     pass
-print(json.dumps({"gate": cfg.ci.gate, "plumbing": list(cfg.ci.plumbing)}))
+try:  # the exit code alone says whether the code reads the repo; what CI's verdict depends on is said after, or why not
+    from sfactory.merge import settings
+    said = {"ci": settings.ci_fields(cfg)}
+except Exception as e:
+    said = {"ci": None, "problem": f"{type(e).__name__}: {e}"[:300]}
+print(json.dumps(said))
 """
 
 
 @dataclass(frozen=True)
 class SourceRead:
-    """What the deploy source's code made of a repo's settings: its CI gate and plumbing (what CI's verdict on a commit
-    depends on)."""
-    gate: str
-    plumbing: tuple[str, ...]
+    """The deploy source's code reads a repo's settings that the running build refuses. `ci`: the fields of the policy
+    CI's verdict depends on, as that code maps `[ci]` (`merge_settings.ci_fields`); None when it could not say them
+    (`ci_problem` says why). That the code reads the repo never rests on `ci`."""
+    ci: dict[str, Any] | None = None
+    ci_problem: str = ""
+
+
+def _said_ci(stdout: str) -> SourceRead:
+    """What READS_CODE printed after its read (its last line): the CI fields, or why there are none. Never raises."""
+    try:
+        got = json.loads(stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return SourceRead(None, "the deploy source's code printed no CI settings")
+    ci = got.get("ci") if isinstance(got, dict) else None
+    if isinstance(ci, dict):
+        return SourceRead(ci)
+    problem = got.get("problem") if isinstance(got, dict) else None
+    return SourceRead(None, str(problem or "the deploy source's code printed no CI settings"))
 
 
 def source_reads(root: Path, ref: str) -> SourceRead | None:
     """What the deploy source's code (what a deploy would build) reads of `ref` of the repo at `root`, when it reads it
     without a refusal while the running build does not: the repo moved ahead of the engine (a key, a section, a flow
     field this build predates), which is not the repo's mistake and is put right by a deploy. The one runner of the
-    source's code. It asks the code, never reads the error's words. None when nothing can be said (no deploy source,
+    source's code. Whether it reads is its exit code alone (`load_ref` and `at_ref`); it asks the code, never reads the error's words. None when nothing can be said (no deploy source,
     none on disk, a source already at this build's commit, the check failing). A read of our own code: the activity that
     asks it bounds how long."""
     try:
@@ -345,8 +384,7 @@ def source_reads(root: Path, ref: str) -> SourceRead | None:
         return None
     if done.returncode != 0:
         return None
-    got = json.loads(done.stdout.strip().splitlines()[-1])
-    return SourceRead(str(got["gate"]), tuple(str(p) for p in got["plumbing"]))
+    return _said_ci(done.stdout)
 
 
 def newer_reads(root: Path, ref: str) -> bool:
@@ -368,7 +406,7 @@ class Committed:
     processes: dict[str, dict[str, Any]] = field(default_factory=dict)  # flow id → the flow as merged
     problem: Problem | None = None
     waited: frozenset[str] = frozenset()  # the events a step of its flows may wait on (flow.events_waited)
-    source_ci: install.SourceRead | None = None  # a repo this build refuses and the deploy source reads: its [ci] as that code read it
+    source_ci: install.SourceRead | None = None  # a repo this build refuses and the deploy source reads: its CI fields as that code read them
 
 
 # in _read_committed, the first refusal (the same for the second, with `cfg.project` as its name):
@@ -418,13 +456,36 @@ def prune_retired_logs(retention_days: int) -> list[str]:
 ```
 
 ```python
-# engine/engine/watch.py  (`timedelta` joins the `datetime` import; `_recent` is new, above `changes`)
+# engine/engine/watch.py  (`timedelta` joins the `datetime` import; `_at`, `_recent` and `_seed` are new, above `changes`)
+def _at(when: Any) -> datetime | None:
+    """A record's ISO time (one without a zone is UTC); None when it can't be read."""
+    try:
+        at = datetime.fromisoformat(str(when))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
 def _recent(started: str, cutoff: datetime) -> bool:
     """A rollout that started inside the retention: older is neither news nor kept, so the two never disagree."""
-    try:
-        return datetime.fromisoformat(started) >= cutoff
-    except ValueError:
-        return True  # a time that can't be read is kept, never dropped
+    at = _at(started)
+    return at is None or at >= cutoff  # a time that can't be read is kept, never dropped
+
+
+def _seed(rollouts: list[Any], window: list[str], now: datetime) -> dict[str, str]:
+    """`told` for a file from before it: what an older engine's last window (`failed`, `healthy`) already told, each with
+    its start from the read (else `now`), and every rollout of the read that ended before the newest of that window
+    started: it was past when the window was written, so it is not news. One that ends after that start is sent once."""
+    here = {_key(r): r for r in rollouts}
+    told = {i: str(here[i].started) if i in here else now.isoformat() for i in window}
+    newest = max((at for i in window if i in here and (at := _at(here[i].started)) is not None), default=None)
+    if newest is None:
+        return told
+    for r in rollouts:
+        ended = _at(getattr(r, "ended", None) or r.started)
+        if ended is not None and ended < newest:
+            told.setdefault(_key(r), str(r.started))
+    return told
 
 
 def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: timedelta,
@@ -440,8 +501,7 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: ti
             healthy = [r for r in rollouts if r.outcome in HEALTHY and _recent(str(r.started), cutoff)]
             told: dict[str, str] | None = mine.get("told")  # id -> start, of each rollout sent or taken stock of
             if told is None and ("failed" in mine or "healthy" in mine):  # a file from before `told`: what it already told
-                here = {_key(r): str(r.started) for r in rollouts}
-                told = {i: here.get(i, now.isoformat()) for i in (*mine.get("failed", ()), *mine.get("healthy", ()))}
+                told = _seed(list(rollouts), [*mine.get("failed", ()), *mine.get("healthy", ())], now)
             have = {k: s for k, s in (told or {}).items() if _recent(s, cutoff)}
             for r in (*reversed(failed), *reversed(healthy)):
                 if told is not None and _key(r) not in have:
@@ -467,10 +527,10 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: ti
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Where the reason lives | the delivery feed's `FeedResult.message`, read from `engine.feeds` | the one place every face already reads; no new store (principles.reuse, rule 12) |
+| Where the reason lives | the delivery feed's result: `FeedResult.message` (its line first) and `FeedResult.verdict` (the line alone, which the finding shows), read from `engine.feeds` | the one place every face already reads; no new store (principles.reuse, rule 12) |
 | Reason set | an enum, one value per cause; a test per value, and one that fails when a value has no test | a typed state, not sentences to parse; a new exit must add a value |
-| The cause | `Policy(gate_check, non_gating)` from the source's own `[ci]` | the rescue judged by a policy the repo does not have |
-| How the gate is read | through `install.source_reads`, the runner `newer_reads` already uses (`READS_CODE`), carried on `Committed.source_ci` | one way to run the source's code, one subprocess, one cache key (`read_committed`'s: repo commit and source commit); a new `source_ci_gate` subprocess would be a second way (the person's review) |
+| The cause | the policy delivery compiles (`merge_settings.policy`), from the source's own `[ci]`; one `ci_fields` maps `[ci]` to the verdict's fields | the rescue judged by a policy the repo does not have; one mapping, so a field added to the policy cannot split the two |
+| How the gate is read | through `install.source_reads`, the runner `newer_reads` already uses (`READS_CODE`), carried on `Committed.source_ci`; the `[ci]` part is printed after the read in its own try, so the exit code alone is "reads" | one way to run the source's code, one subprocess, one cache key (`read_committed`'s: repo commit and source commit); a new `source_ci_gate` subprocess would be a second way (the person's review) |
 | Burst identity | told ids, `{id: start}`, bounded by `retention_days` | an id is the rollout's identity; a start-time mark skips a rollout whose time is earlier than another told; retention is the setting that already says how far history is kept |
 | Store version | unchanged (v2); `told` is an added key | a new version empties every state and opens a gap in events; an older build ignores the key |
 | `told` absent | seeded from `failed` and `healthy` (what was already told), not from the current read | a take-stock of the current read would drop a rollout that appears in the first minute after the upgrade (the person's review) |
@@ -509,14 +569,14 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: ti
 | # | Test | File | Kind or tier | Description |
 |---|---|---|---|---|
 | 1 | one test per `Reason` | `engine/tests/test_rescue.py` | unit (engine suite) | each cause returns its reason with the facts in `detail`; only `shipping` starts a deploy; a test iterates `Reason` and fails when a value has no case |
-| 2 | each reason on the Desk | `engine/tests/test_rescue.py` | unit | `ops.snapshot` with the delivery feed's message stubbed to each verdict's line: an "engine behind" repo's `problem.detail` and `fix` carry it; a "settings" problem and an empty message change nothing; the engine page text shows it |
+| 2 | each reason on the Desk | `engine/tests/test_rescue.py` | unit | `ops.snapshot` with the delivery feed's `verdict` stubbed to each verdict's line: an "engine behind" repo's `problem.detail` and `fix` carry it, and never the feed's other news; a "settings" problem and an empty verdict change nothing; the engine page text shows it |
 | 3 | plumbing red ships, gating red holds | `engine/tests/test_rescue.py` | unit | `merges` runs the real `ci` over stubbed check runs: a plumbing check red with the gating checks green is `shipping`; the gating check red is `unpassed` naming it; under the old default `Policy()` the first is `unpassed` (the 25 Dec shape, fails before the fix) |
-| 4 | one runner, carries the gate | `tests/test_engine_install.py` | unit | `source_reads` returns the source's `[ci] gate`/`plumbing` from the one subprocess (a fixture source with a newer key the running build refuses); `newer_reads` is its yes/no (the existing cases hold); a refused config, no source, and a source at the build's commit are None; the file has one `subprocess.run` of `READS_CODE` |
-| 4b | gate kept with the read | `engine/tests/test_rescue.py` | unit | `read_committed` of a refused repo carries `source_ci`, and a second read at the same commits runs `source_reads` once; `judge` takes the gate from `cfg.ci` when the source reads, from `source_ci` when it is refused, and is `gate` with neither |
+| 4 | one runner, carries the CI fields | `tests/test_engine_install.py` | unit | `source_reads` returns the source's CI fields from the one subprocess (a fixture source with a newer key the running build refuses); `newer_reads` is its yes/no (the existing cases hold); a refused config, no source, and a source at the build's commit are None; a source that reads the repo but cannot say its `[ci]` is still a read (`ci` None, `ci_problem` set); bad stdout never raises; the file has one `subprocess.run` of `READS_CODE` |
+| 4b | gate kept with the read | `engine/tests/test_rescue.py` | unit | `read_committed` of a refused repo carries `source_ci`, and a second read at the same commits runs `source_reads` once; `judge` takes the policy from `merge_settings.policy` when the source reads, from `source_ci` when it is refused, and is `gate` with neither or when the source could not say its `[ci]`; a running deploy of the passed commit is `busy`, a failed, unknown or done one is `tried` with its state |
 | 5 | feed message | `engine/tests/test_feeds.py` | unit | `_delivery_read`'s message starts with the verdict's line, empty only on `level` |
 | 6 | same rollout read twice | `engine/tests/test_production_flows.py` | unit | a rollout id in two reads is one event; a duplicate in one read is one event |
 | 7 | interleaved times | `engine/tests/test_production_flows.py` | unit | two rollouts, the later-told one with the earlier start: both sent |
-| 8 | widening window | `engine/tests/test_production_flows.py` | unit | state told 3; a read of 100 older rollouts (as the engine switch) sends none; a new id sends one; a state with no `told` and old `failed`/`healthy` is seeded from them: a rollout in the first read after the upgrade is sent once, a told one is not; a state with neither takes stock; an id older than the retention is not news and is dropped |
+| 8 | widening window | `engine/tests/test_production_flows.py` | unit | state told 3; a read of 100 older rollouts (as the engine switch) sends none; a new id sends one; a state with no `told` and old `failed`/`healthy` is seeded from them, and with every rollout of the read that ended before the window's newest started: a rollout in the first read after the upgrade that ends later is sent once, a told or past one is not; a start with no zone is UTC and ages out like an aware one; a start that cannot be read is kept; an old id absent from the read is kept from `now`, then dropped; a state with neither takes stock; an id older than the retention is not news and is dropped |
 | 9 | bounded memory | `engine/tests/test_production_flows.py` | unit | the existing "what it remembers" test follows the retention: 60 rollouts spaced in time keep only those inside it |
 | 10 | log kept, then pruned | `tests/test_engine_install.py` | unit | `retire` moves the log to `logs/retired/`; `prune_retired_logs` removes one whose mtime (set with `os.utime`) is past the retention and keeps a younger |
 | 11 | upkeep prunes | `engine/tests/test_flow_engine.py` | unit | `sweep_test_servers` removes a retired log older than `settings.retention_days` |
@@ -525,10 +585,10 @@ Fixtures reused: `RescueTest`'s patched `schedules.desired`, `deploy_source`, `m
 
 ## Implementation Checklist
 
-1. [x] Modify `plugins/factory/sfactory/engine.py`: `READS_CODE` prints the `[ci]`, add `SourceRead` and `source_reads`, make `newer_reads` its yes/no; add `retired_logs`, `keep_worker_log`, `prune_retired_logs` and the `retire` change. Modify `engine/engine/schedules.py`: `Committed.source_ci` and the two `source_reads` calls.
+1. [x] Modify `plugins/factory/sfactory/engine.py` and `plugins/factory/sfactory/merge/settings.py` (`ci_fields`): `READS_CODE` prints the `[ci]` fields after its read, add `SourceRead` and `source_reads`, make `newer_reads` its yes/no; add `retired_logs`, `keep_worker_log`, `prune_retired_logs` and the `retire` change. Modify `engine/engine/schedules.py`: `Committed.source_ci` and the two `source_reads` calls.
 2. [x] Create `engine/engine/rescue.py` as in Code Examples (the gate from `schedules.read_committed(source.root)`).
 3. [x] Modify `engine/engine/feedkinds.py`: delete `rescue`, call `rescue.judge` in `_delivery_read`, drop the imports no longer used.
-4. [x] Modify `engine/engine/ops.py`: `_delivery_said` and the explained repos in `snapshot`.
+4. [x] Modify `engine/engine/ops.py`: `_rescue_verdict` and the explained repos in `snapshot`; `FeedResult.verdict` (`engine/engine/models.py`, `engine/engine/workflows/feed.py`, `engine/engine/feeds.py`).
 5. [x] Modify `engine/engine/activities/upkeep.py`: prune retired worker logs in the sweep.
 6. [x] Modify `engine/engine/watch.py`: `_recent`, `told` (seeded from `failed`/`healthy` when absent), the retention parameter, its caller, and the module docstring's "At least once, never twice" paragraph.
 7. [x] Create `engine/tests/test_rescue.py` (tests 1-3) and move the `RescueTest` cases there; modify `engine/tests/test_feeds.py` (test 5).
@@ -541,7 +601,7 @@ Fixtures reused: `RescueTest`'s patched `schedules.desired`, `deploy_source`, `m
 - [x] `engine/engine/rescue.py` has a `Reason` for each cause of the old `rescue` plus `gate`, and `judge` has no `return []` (test 1).
 - [x] No `rescue` store: `plugins/factory/sfactory/stores.py` is unchanged and the verdict is the delivery feed's `FeedResult.message` (test 5).
 - [x] With a plumbing check red and the gating checks green, `judge` ships; with the gating check red it returns `unpassed` naming it (test 3).
-- [x] `install.source_reads` is the only runner of `READS_CODE`; the source's `[ci]` reaches `rescue.judge` through `Committed.source_ci`, kept per repo and source commit (tests 4, 4b).
+- [x] `install.source_reads` is the only runner of `READS_CODE`; the source's `[ci]` reaches `rescue.judge` through `Committed.source_ci`, kept per repo and source commit (tests 4, 4b); `merge_settings.policy` and the rescue map `[ci]` through the one `ci_fields`.
 - [x] A rollout that appears during the first read after the upgrade (state with `failed`/`healthy`, no `told`) is sent once (test 8).
 - [x] A held verdict shows in the "engine behind" finding of `ops.snapshot`, hence the Desk, the API and `factory engine status` (test 2).
 - [x] `retire` leaves the worker log in `logs/retired/`, and the upkeep sweep removes it past `retention_days` (tests 10, 11).
