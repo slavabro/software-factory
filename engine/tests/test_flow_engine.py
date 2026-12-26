@@ -214,7 +214,9 @@ class EngineCase(unittest.IsolatedAsyncioTestCase):
         tasks_store.TaskStore().apply("local/demo", "memory", [  # the tasks its runs are on (targets.check finds them)
             tasks_model.Task(key=f"T-{n}", title=f"Task {n}", updated="2026-12-01T00:00:00Z") for n in range(1, 5)])
         self.build = f"test-{uuid.uuid4().hex[:8]}"
-        self.worker = make_worker(self.client, self.settings, build=self.build)  # Pinned workflows need versioning
+        self.ends = worker_fixture.Ends()  # each activity's end, which a wait for the engine's state looks again at
+        self.worker = make_worker(self.client, self.settings, build=self.build,  # Pinned workflows need versioning
+                                  interceptors=[self.ends])
 
     async def current(self) -> None:
         await worker_fixture.current(self, self.client, self.settings, self.build)
@@ -1661,15 +1663,11 @@ class Dispatching(EngineCase):
         await self.schedule.unpause(note="on")
         self.assertEqual(self.runs("dispatch"), [])
 
-    async def quiet(self) -> None:
-        """Until no run is open and none follows."""
-        since = 0
-        for _ in range(900):
-            since = 0 if runlog.open_runs() else since + 1
-            if since >= 20:
-                return
-            await asyncio.sleep(0.1)
-        self.fail("runs kept coming")
+    async def ended(self, process: str, n: int) -> None:
+        """Until `n` runs of `process` have ended and no run is open: what a test of a chain of runs waits for, looked
+        at after each activity's end (worker_fixture.Ends), never after a quiet time, which a slow machine outlasts."""
+        await self.ends.until(lambda: len([r for r in self.runs(process) if r.ended]) == n and not runlog.open_runs(),
+                              f"{n} {process} runs to end, and no run open", self.settings.heartbeat_timeout_seconds)
 
     async def test_a_dispatch_run_with_nothing_approved_costs_no_agent_and_no_worktree(self):
         async with self.worker:
@@ -1694,7 +1692,7 @@ class Dispatching(EngineCase):
             await self.act("task.approve", after)  # off: nothing starts and nothing is recorded
             await self.turn_on()
             await self.act("task.approve", top)
-            await self.quiet()
+            await self.ended("deliver", 2)
             first = self.runs("dispatch")[0]
             self.assertEqual((first.trigger, first.event), ("event", "task.approved"))
             one, two = self.runs("deliver")
@@ -1746,7 +1744,7 @@ class Dispatching(EngineCase):
             self.triage(key)
             await self.turn_on()
             await self.act("task.approve", key)
-            await self.quiet()
+            await self.ended("deliver", 2)
             self.assertEqual([r.result for r in self.runs("deliver")], ["failed", "failed"])
             # nothing triaged again: a look that found nothing to start recorded no run (sdlc.trigger_read)
             self.assertTrue(all("triage" in [s.step for s in r.steps] for r in self.runs("dispatch")))

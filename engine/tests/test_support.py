@@ -218,14 +218,14 @@ class Department(SupportTest):
         return got
 
     async def until(self, what: Callable[[], Any], says: str) -> Any:
-        """Wait for something the engine does by itself."""
-        for _ in range(900):
-            if got := await asyncio.to_thread(what):
-                return got
-            await asyncio.sleep(0.1)
+        """Wait for something the engine does by itself, looked at after each activity's end (worker_fixture.Ends)."""
+        try:
+            return await self.ends.until(what, says, self.settings.heartbeat_timeout_seconds)
+        except AssertionError as never:
+            why = str(never)
         cases = [(c.summary, c.state, c.waiting_on, c.doing, c.stopped) for c in self.log.cases(PROJECT, closed=True)]
         runs = [(r.id, r.result, runlog.why(r), [(s.step, s.result) for s in r.steps]) for r in runlog.recent()]
-        self.fail(f"never came: {says}; cases {cases}; runs {runs}")
+        self.fail(f"{why}; cases {cases}; runs {runs}")
 
     async def waits(self, on: str, id: int = 1) -> model.Case:
         def there() -> bool:
@@ -1587,19 +1587,24 @@ class WatchClears(Department):
         self.switch(False)
         seen: dict[str, Any] = {}
         states: list[str] = []
+        started: list[str] = []  # the flows each event started, as Temporal names them
         async with self.worker:
             await self.current()
             for i, health in enumerate(("healthy", "down", "down", "healthy", "healthy", "down", "down")):
                 events, seen = watch.changes([production_flows.view("production/eu", health, "")], seen,
                                              production_flows.minutes(i))
                 for ev in events:
-                    await flow_acts.emit(self.client, self.settings, EmitInput(
+                    started += (await flow_acts.emit(self.client, self.settings, EmitInput(
                         event=ev["event"], repo=str(self.repo), data=ev["data"], id=ev["id"], at=ev["at"],
-                        listeners=ev.get("flows", True)))
+                        listeners=ev.get("flows", True)))).started
                     want = model.CLOSED if ev["event"] == "production.recovered" else model.DUE
                     await self.until(lambda want=want, n=len(states): (c := self.log.get(1)) and c.state == want
                                      and c.count == 1 + (n == 2), f"the case after {ev['event']}")
                     states.append(ev["event"])
+            for workflow_id in started:  # each one's close (its record is written before it): not a look that
+                # finds no run because its first step has not recorded it yet
+                await asyncio.wait_for(self.client.get_workflow_handle(workflow_id).result(),
+                                       self.settings.heartbeat_timeout_seconds)
             await self.until(lambda: all(r.ended for r in runlog.recent()), "every run to end")
         self.assertEqual(states, ["production.down", "production.recovered", "production.down"])
         self.assertEqual(len(runlog.runs(PROJECT, "guard")), 2)  # a change of state, each: no timer keeps one quiet
