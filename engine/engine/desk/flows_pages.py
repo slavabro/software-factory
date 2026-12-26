@@ -20,7 +20,7 @@ HOW = {flowlib.AS_IS: "Follows the library", flowlib.CHANGED: "Changed here", fl
        flowlib.OWN: "Its own flow"}
 NONE = "No department"
 STARTS = {"event": "On an event", "schedule": "On a schedule", "manual": "By hand"}  # a heading per sdlc.TRIGGER_KINDS
-VIEWS = (ui_list.Choice("cards", "Cards"), ui_list.Choice("table", "Table"))
+VIEWS = (ui_list.Choice("table", "Table"), ui_list.Choice("cards", "Cards"))
 FIGURE_SORTS = (("runs", "Runs"), ("tokens", "Tokens"), ("cost", "Cost"),
                 ("avg_tokens", "Tokens per run"), ("avg", "Cost per run"))
 TIME_METRICS = tuple(m for m in flowstats.METRICS if not m.step)  # the flow's timing figures: columns, sorts, card line
@@ -118,10 +118,10 @@ def flows_list(view: ops.FlowsView, fig: Callable[[flowlib.Entry], flow.Figures 
         facets=(ui_list.Facet("department", "Department", departments,
                               lambda x: (x.department if x.department in names else "none",)),
                 ui_list.Facet("project", "Project", projects, lambda x: tuple(u.project for u in x.uses) or ("none",))),
-        groupings=(ui_list.Grouping("department", "Department", department_band(names)),
+        groupings=(ui_list.ONE_LIST,
+                   ui_list.Grouping("department", "Department", department_band(names)),
                    ui_list.Grouping("starts", "What starts it", starts_band),
-                   ui_list.Grouping("from", "Who has it", from_band),
-                   ui_list.ONE_LIST),
+                   ui_list.Grouping("from", "Who has it", from_band)),
         sorts=(ui_list.Sort("name", "Name"),
                *(ui_list.Sort(key, label, lambda x, key=key: sort_value(fig(x), key)) for key, label in FIGURE_SORTS),
                *(ui_list.Sort(m.key, m.label, lambda x, m=m: time_value(fig(x), m)) for m in TIME_METRICS)))
