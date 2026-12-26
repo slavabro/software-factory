@@ -186,7 +186,7 @@ class FlowsPageTest(Fixture, unittest.TestCase):
         everywhere, library = len(sdlc.action_flows()), len(sdlc.starters())  # the library holds the action flows
         own_flows = 3  # web's mine, called and caller
         self.assertEqual(len(view.entries), library + own_flows)
-        body = self.page("/flows")
+        body = self.page("/flows?view=cards&group=department")
         unused = library - everywhere - 1  # upgrade is the one attached
         self.assertIn(f"{library + own_flows} flows · {unused} attached to no project", text(body))
         self.assertIn(f"By where they come from: {everywhere} in every project, {library - everywhere} more in the "
@@ -203,15 +203,15 @@ class FlowsPageTest(Fixture, unittest.TestCase):
         self.assertIn('action="/setup"', body)
         self.assertEqual(body.count('<option value="local/'), 2)  # one per readable project
         # a project's filter: the flows it has; the finding still counts the whole library
-        web = self.page("/flows?project=local/web")
+        web = self.page("/flows?view=cards&group=department&project=local/web")
         web_has = everywhere + 1 + own_flows  # the action flows, upgrade, its own three
         self.assertEqual(web.count('class="flow-card"'), web_has)
-        self.assertIn("No flow matches.", self.page("/flows?project=local/web&department=nobody"))
-        self.assertIn('href="/flows">Show all</a>', self.page("/flows?project=local/web&department=nobody"))
+        self.assertIn("No flow matches.", self.page("/flows?view=cards&group=department&project=local/web&department=nobody"))
+        self.assertIn('href="/flows?view=cards&amp;group=department">Show all</a>', self.page("/flows?view=cards&group=department&project=local/web&department=nobody"))
         # an own flow whose department the org lacks shows once, under No department
         commit(self.web, {flow_file("odd"): own("Odd", {"id": "a", "block": "repo:make"}, department="nowhere")})
         self.desk.readings.of("flows.catalogue").expire()  # kept: a merge made elsewhere shows once it is read again
-        odd = self.page("/flows")
+        odd = self.page("/flows?view=cards&group=department")
         self.assertEqual(odd.count(">Odd<"), 1)
         self.assertLess(odd.index('id="department-none"'), odd.index(">Odd<"))
         # without the form token: no New flow form
@@ -230,7 +230,7 @@ class FlowsPageTest(Fixture, unittest.TestCase):
             return real(project, *a, **k)
 
         with mock.patch.object(flowlib, "read", broken):
-            body = self.page("/flows")
+            body = self.page("/flows?view=cards&group=department")
         self.assertIn("Not listed: api: its flows can't be listed (cannot read this one)", text(body))
         self.assertIn(">Mine<", body)
         self.assertIsNone(schedules.read_committed(self.api).problem)
@@ -306,7 +306,7 @@ class FlowsPageTest(Fixture, unittest.TestCase):
         for dept, count in {d: list(repo.departments.values()).count(d) for d in set(repo.departments.values())}.items():
             label = dict(names).get(dept, "No department")
             self.assertIn(f">{label} {count}</a>", line)
-            shown = self.page(f"/flows?project=local/web&department={dept or 'none'}")
+            shown = self.page(f"/flows?view=cards&group=department&project=local/web&department={dept or 'none'}")
             self.assertEqual(shown.count('class="flow-card"'), count, dept)
         now = datetime(2026, 12, 17, 12, tzinfo=timezone.utc)
 
@@ -372,7 +372,7 @@ class FlowsPageTest(Fixture, unittest.TestCase):
         commit(self.web, {**many, flow_file("mine"): None, flow_file("called"): own(
             "Called", {"id": "x", "block": "repo:make"}, {"id": "y", "block": "repo:make"})})
         self.desk()
-        body = self.page("/flows?project=local/web")
+        body = self.page("/flows?view=cards&group=department&project=local/web")
         ours = [x for x in ops.flows_view(self.settings).entries if x.home == WEB]
         self.assertEqual(len(ours), 40)
         self.assertEqual(body.count('class="flowline"'), body.count('class="flow-card"'))
@@ -448,7 +448,10 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         super().setUp()
         self.view = ops.flows_view(self.settings)
 
-    def page_of(self, args: dict[str, str], figures: Reading[ops.FlowsFigures] | None) -> str:
+    def page_of(self, args: dict[str, str], figures: Reading[ops.FlowsFigures] | None, *, plain: bool = False) -> str:
+        """The page for `args`; unless `plain`, as the cards by department, which most of these tests read (#744: the
+        page itself opens as the table in one list)."""
+        args = args if plain else {"view": "cards", "group": "department", **args}
         return flows_pages.flows_page(self.settings, self.view, {}, args, "", figures)
 
     def entry(self, flow_id: str) -> flowlib.Entry:
@@ -459,7 +462,21 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         new = {x.id: x for x in changed}
         self.view = replace(self.view, entries=tuple(new.get(x.id, x) for x in self.view.entries))
 
-    def test_the_default_is_cards_by_department_with_the_figures_and_the_window(self):
+    def test_the_default_is_the_table_in_one_list(self):
+        """#744: no view or group in the address is the table, not grouped; the others are one choice away."""
+        read = figures_of({})
+        body = self.page_of({}, read, plain=True)
+        self.assertEqual(body.count("<table"), 1)
+        self.assertNotIn('class="flow-card"', body)
+        self.assertNotIn('class="band', body)
+        self.assertEqual(len(row_names(body)), len(self.view.entries))
+        self.assertEqual(body, self.page_of({"view": "table", "group": "none"}, read, plain=True))
+        for args in ({"view": "cards"}, {"group": "department"}, {"group": "starts"}, {"group": "from"}):
+            self.assertNotEqual(self.page_of(args, read, plain=True), body, args)
+        self.assertIn('class="flow-card"', self.page_of({"view": "cards"}, read, plain=True))
+        self.assertIn('id="department-engineering"', self.page_of({"group": "department"}, read, plain=True))
+
+    def test_cards_by_department_with_the_figures_and_the_window(self):
         """Test 5."""
         body = self.page_of({}, figures_of({(WEB, "mine"): SEEN}))
         self.assertIn('class="flow-card"', body)
@@ -472,16 +489,16 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
     def test_the_toggle_draws_a_table_or_the_cards(self):
         """Test 6."""
         read = figures_of({})
-        table = self.page_of({"view": "table"}, read)
+        table = self.page_of({"view": "table"}, read, plain=True)
         self.assertEqual(table.count("<table"), 1)  # one table, whatever the groups
         self.assertNotIn('class="flow-card"', table)
-        self.assertIn('<a href="/flows?view=table" aria-current="true">Table</a>', table)
-        cards = self.page_of({"view": "cards"}, read)
-        self.assertIn('<a href="/flows" aria-current="true">Cards</a>', cards)
+        self.assertIn('<a href="/flows" aria-current="true">Table</a>', table)
+        cards = self.page_of({"view": "cards"}, read, plain=True)
+        self.assertIn('<a href="/flows?view=cards" aria-current="true">Cards</a>', cards)
         for page in (table, cards):
             self.assertIn('data-filter="[data-row]" data-list-search', page)
             self.assertEqual(len(items(page)), len(self.view.entries))  # what the search reads: every flow, in both
-        self.assertEqual(self.page_of({"view": "sideways"}, read), cards)  # an unknown view is the cards
+        self.assertEqual(self.page_of({"view": "sideways"}, read, plain=True), table)  # an unknown view is the default
 
     def test_both_views_list_the_same_flows_under_the_same_filters(self):
         """Test 7."""
@@ -511,7 +528,7 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         self.assertIn("Upgrade", row_names(section(who, "from-some")))
         self.assertIn("Every project", who)
         self.assertIn("Library: no project", who)
-        self.assertEqual(self.page_of({"group": "kind"}, read), self.page_of({}, read))  # unknown: department
+        self.assertEqual(self.page_of({"group": "kind"}, read, plain=True), self.page_of({}, read, plain=True))  # unknown: the default
 
     def test_the_figures_as_a_card_and_a_row_show_them(self):
         """Test 9: $0.16 + $0.04 = $0.20 over 2 runs, $0.10 a run; 3,000 tokens, 1,500 a run."""
@@ -752,9 +769,10 @@ class FlowsFiguresPageTest(Fixture, unittest.TestCase):
         for sort in ("runs", "tokens", "cost", "avg"):
             self.assertEqual(order(sort, rates), ["Caller", "Mine", "Called"], sort)
         self.assertEqual(order("avg_tokens", rates), ["Mine", "Caller", "Called"])
-        table = self.page_of({"group": "from", "sort": "cost", "view": "table"}, figures_of({(WEB, "mine"): SEEN}))
+        table = self.page_of({"group": "from", "sort": "cost", "view": "table"}, figures_of({(WEB, "mine"): SEEN}),
+                             plain=True)
         self.assertIn('aria-sort="descending" title="At API list rates">'
-                      '<a href="/flows?view=table&amp;group=from&amp;sort=cost">Cost ↓</a>', table)
+                      '<a href="/flows?group=from&amp;sort=cost">Cost ↓</a>', table)
         head = table.split("<thead>")[1].split("</thead>")[0]
         for label in ("Flow", *FIGURES):
             self.assertRegex(head, rf'<a href="/flows[^"]*">{re.escape(label)}( ↓)?</a>')
@@ -899,7 +917,7 @@ class FlowsFiguresServedTest(Fixture, unittest.TestCase):
         run = runlog.start(WEB, str(self.web), "upgrade", session="w-run")
         runlog.finish(run.id, "ok")
         self.desk()
-        body = self.page("/flows")
+        body = self.page("/flows?view=cards&group=department")
         got = self.desk.readings.of("flows.figures").peek(None).value  # type: ignore[attr-defined]
         since = got.since
         totals = []
