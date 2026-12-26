@@ -99,12 +99,13 @@ async def _delivery_subjects(settings: EngineSettings) -> list[Subject]:
 async def _delivery_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[FeedResult, list[EmitInput]]:
     """Each environment whose next release ships by itself starts its rollout, then production's changes are sent as
     events (watch.py). A pull, a push and a full read are the same read: what each product is now. A product ahead of
-    the engine is shipped to it first (`rescue`), or the reason it is not is the read's message, first."""
+    the engine is shipped to it first (`rescue`), or the reason it is not is the read's message, first; the verdict is
+    also kept apart from the news (`FeedResult.verdict`), which the "engine behind" finding shows."""
     verdict = await asyncio.to_thread(rescue.judge, ctx.settings)
     said = [verdict.line] if verdict.line else []
     said += await delivery.deliver(ctx.client, ctx.settings, ctx.readings)
     said += await watch.watch(ctx.client, ctx.settings, ctx.readings)
-    return FeedResult(ok=True, changed=len(said), message="; ".join(said[:3])), []
+    return FeedResult(ok=True, changed=len(said), message="; ".join(said[:3]), verdict=verdict.line), []
 
 
 DELIVERY_PUSH = ("push", "check_suite", "workflow_run", "deployment_status", "status")

@@ -555,6 +555,17 @@ Fixtures reused: `RescueTest`'s patched `schedules.desired`, `deploy_source`, `m
 - [ ] `reconcile`'s "needs you" report line (`schedules.reconcile`) does not carry the reason, only the Desk/API/CLI snapshot does. Recommended: leave it; the line is a one-off report, and the finding that stays is the snapshot's.
 - [ ] Path `level` shows no finding. Recommended: keep, since the finding needs a repo the engine cannot read.
 - [ ] The engine can also be behind with every repo readable (delivery ships it then, as a rollout of its own). Recommended: out of scope.
-- [ ] (build) The first read after this change deploys may send the burst once more. The upgrade to this build is itself an engine switch, so the engine record's read widens (the new build has no finished deploy yet), and `told` is seeded from the old `healthy`/`failed` memory (the last window, 3 ids). Each rollout inside the retention that the old window did not hold is then sent once as `rollout.succeeded` (up to about 100, as on 26 Dec). After that turn every id is in `told`, so later switches send nothing twice (test: `test_a_read_that_widens_sends_no_rollout_told_before`). Stopping that one burst needs a take-stock or a start-time mark, which the design rules out (the person's review). Recommended: accept it once, and say so when this change deploys.
+- [x] (build) The first read after this change deploys may send the burst once more. The upgrade to this build is itself an engine switch, so the engine record's read widens (the new build has no finished deploy yet), and `told` is seeded from the old `healthy`/`failed` memory (the last window, 3 ids). Each rollout inside the retention that the old window did not hold is then sent once as `rollout.succeeded` (up to about 100, as on 26 Dec). After that turn every id is in `told`, so later switches send nothing twice (test: `test_a_read_that_widens_sends_no_rollout_told_before`). Stopping that one burst needs a take-stock or a start-time mark, which the design rules out (the person's review). Recommended: accept it once, and say so when this change deploys. Settled (build, after review): no burst. The seed
+  also counts as told every rollout of that first read that ended (its start when it has no end) before the newest
+  rollout of the old window started: such a rollout was already past when the window was written. One that ends later is
+  sent once. This is a one-time seed, not a start-time mark on later reads (test:
+  `test_the_read_at_the_upgrade_sends_none_of_the_history_an_older_engine_had_passed`).
 - [ ] (build) `watch._recent` reads a start time without a zone as UTC. The code example compared it with an aware cutoff, which raises `TypeError` and stops that product's events. Every record writes UTC with a zone (`deploy/records.py` `_iso`, `enginedeploy.Run.started_at`). Recommended: keep (UTC, as written).
 - [ ] (build) `engine/tests/test_support.py` is not in the Files table, but one of its calls to `watch.changes` now passes the retention (`production_flows.KEPT`), which the new signature requires. Recommended: keep that one-line change.
+- [ ] (build, after review) Four files outside the Files table carry the review's fixes:
+  - `plugins/factory/sfactory/merge/settings.py`: `ci_fields` is the one mapping of `[ci]` to the CI verdict's policy fields. `policy` builds on it, and `READS_CODE` runs the source's own copy.
+  - `engine/engine/models.py`: `FeedResult.verdict`.
+  - `engine/engine/workflows/feed.py`: its `status` query returns the verdict.
+  - `engine/engine/feeds.py`: `FeedView.verdict`.
+
+  The rescue's verdict then reaches the finding as data, not inside the joined message. A running deploy of the passed commit is `busy`, not `tried`. Recommended: keep these.

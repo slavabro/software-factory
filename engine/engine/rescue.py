@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from engine import schedules
-from engine.factory import deploy_releases, enginedeploy, enginesource, install
+from engine.factory import deploy_releases, enginedeploy, enginesource, install, merge_settings
 from engine.settings import EngineSettings
 
 
@@ -62,13 +62,10 @@ def judge(settings: EngineSettings) -> Verdict:
     if head == running:
         return Verdict(Reason.CURRENT, head, f"the engine runs the deploy source's newest commit {head[:7]}")
     own = schedules.read_committed(source.root)  # the source's own settings: kept per commit, read by its code when this build can't
-    if own.cfg is not None:
-        gate, plumbing = own.cfg.ci.gate, tuple(own.cfg.ci.plumbing)
-    elif own.source_ci is not None:
-        gate, plumbing = own.source_ci.gate, own.source_ci.plumbing
-    else:
-        return Verdict(Reason.GATE, detail=f"the deploy source's own CI settings cannot be read: {own.problem}")
-    policy = deploy_releases.Policy(gate_check=gate, non_gating=plumbing)
+    policy = _policy(own)
+    if isinstance(policy, str):
+        return Verdict(Reason.GATE, detail=f"the deploy source's own CI settings cannot be read: {policy}")
+    gate, plumbing = policy.gate_check, policy.non_gating
     try:
         found = deploy_releases.merges(source.root, source.branch(), policy, running=(running,) if running else ())
     except Exception as e:  # noqa: BLE001 — GitHub unreachable or `gh` missing: said, and read again at the next read
@@ -79,9 +76,11 @@ def judge(settings: EngineSettings) -> Verdict:
         return Verdict(Reason.UNPASSED, detail=f"no commit past {(running or 'none')[:7]} has passed its checks "
                                                f"(gate {gate or 'every check'}, {len(plumbing)} plumbing; newest first: {newest})")
     tried = next((d for d in enginedeploy.newest(settings.state) if d.commit == passed), None)
+    if tried is not None and tried.state == "running":  # the deploy goes as planned: nothing for a person yet
+        return Verdict(Reason.BUSY, passed, f"a deploy of {passed[:7]} is under way ({tried.deploy_id})")
     if tried is not None:
-        return Verdict(Reason.TRIED, passed,
-                       f"{passed[:7]} was already deployed once ({tried.deploy_id}): a person decides what comes of it")
+        return Verdict(Reason.TRIED, passed, f"{passed[:7]} was already deployed once ({tried.deploy_id}, {tried.state}): "
+                                             f"a person decides what comes of it")
     if running and enginesource.git(source.root, "merge-base", "--is-ancestor", running, passed).returncode:
         return Verdict(Reason.HISTORY, passed, f"the running commit {running[:7]} is not in {passed[:7]}'s history")
     try:
@@ -95,10 +94,25 @@ def judge(settings: EngineSettings) -> Verdict:
                    f"{', '.join(behind)} is ahead of the engine: deploying {passed[:7]} ({run.deploy_id})")
 
 
-def explain(problem: schedules.Problem | None, said: str) -> schedules.Problem | None:
-    """An "engine behind" finding with what the delivery feed last said (its result message: the rescue's line first);
-    any other finding, and a feed that has said nothing, are unchanged."""
-    if problem is None or problem.kind != schedules.BEHIND or not said:
+def _policy(own: schedules.Committed) -> deploy_releases.Policy | str:
+    """The policy CI's verdict is judged by, the one delivery compiles from the repo's settings (`merge_settings.policy`):
+    from the settings when this build reads them, else from the fields the deploy source's code mapped them to
+    (`merge_settings.ci_fields`, run by that code); else why it cannot be had (`gate`, never a default policy)."""
+    if own.cfg is not None:
+        return merge_settings.policy(own.cfg)
+    if own.source_ci is None:
+        return str(own.problem.detail if own.problem else "no read of its settings")
+    if own.source_ci.ci is None:
+        return own.source_ci.ci_problem or "the deploy source's code did not say them"
+    try:  # through JSON a tuple is a list; a field this build's policy predates is said, never dropped
+        return deploy_releases.Policy(**{k: tuple(v) if isinstance(v, list) else v for k, v in own.source_ci.ci.items()})
+    except TypeError as e:
+        return f"the deploy source's CI policy has a field this build cannot judge by: {e}"
+
+
+def explain(problem: schedules.Problem | None, verdict: str) -> schedules.Problem | None:
+    """An "engine behind" finding with the rescue's last verdict (`Verdict.line`, kept by the delivery feed apart from
+    its news: `FeedResult.verdict`); any other finding, and no verdict, are unchanged."""
+    if problem is None or problem.kind != schedules.BEHIND or not verdict:
         return problem
-    return replace(problem, detail=f"{problem.detail} | The delivery feed's last read: {said}",
-                   fix=f"{problem.fix} Why it has not shipped: {said}")
+    return replace(problem, detail=f"{problem.detail} | {verdict}", fix=f"{problem.fix} Why it has not shipped: {verdict}")

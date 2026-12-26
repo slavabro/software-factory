@@ -28,9 +28,9 @@ held back by its debounce and by the open run, not by a timer:
   flow at most once (flows.emit with an `id`). A rollout is news by its id: every rollout told (or taken stock of)
   is kept in `told` with its start, for the run-log retention (`retention_days`), so a read that widens (a record
   that lists its whole history when it can't find where to stop) sends none twice; an older engine's memory of the
-  last window (`failed`, `healthy`) seeds it once. An older engine's `unsent` list is moved into the outbox once. A
-  file that can't be read is set aside and the next turn takes stock again: said once in the action log, and a
-  finding on the product's Production page.
+  last window (`failed`, `healthy`) seeds it once, with every rollout that ended before that window's newest
+  started. An older engine's `unsent` list is moved into the outbox once. A file that can't be read is set aside and
+  the next turn takes stock again: said once in the action log, and a finding on the product's Production page.
 Every event names its `environment` and `instance`, so a trigger `"on": "environment"` runs on it.
 
 **What it holds is what a rollout reads** (workflows/rollout.py, `held`): each instance's rollouts by their record id,
@@ -87,13 +87,36 @@ def _key(r: Any) -> str:
     return str(r.id) if r.id else f"{r.version}@{r.started}"
 
 
+def _at(when: Any) -> datetime | None:
+    """A record's ISO time (one without a zone is UTC); None when it can't be read."""
+    try:
+        at = datetime.fromisoformat(str(when))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
 def _recent(started: str, cutoff: datetime) -> bool:
     """A rollout that started inside the retention: older is neither news nor kept, so the two never disagree."""
-    try:
-        at = datetime.fromisoformat(started)
-    except ValueError:
-        return True  # a time that can't be read is kept, never dropped
-    return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)) >= cutoff  # a time without a zone is UTC
+    at = _at(started)
+    return at is None or at >= cutoff  # a time that can't be read is kept, never dropped
+
+
+def _seed(rollouts: list[Any], window: list[str], now: datetime) -> dict[str, str]:
+    """`told` for a file from before it: what an older engine's last window (`failed`, `healthy`) already told, each with
+    its start from the read (else `now`), and every rollout of the read that ended before the newest of that window
+    started: it was past when the window was written (the read widens at an engine switch, the upgrade among them, and
+    lists the whole history), so it is not news. A rollout that ends after that start is news, sent once."""
+    here = {_key(r): r for r in rollouts}
+    told = {i: str(here[i].started) if i in here else now.isoformat() for i in window}
+    newest = max((at for i in window if i in here and (at := _at(here[i].started)) is not None), default=None)
+    if newest is None:
+        return told
+    for r in rollouts:
+        ended = _at(getattr(r, "ended", None) or r.started)
+        if ended is not None and ended < newest:
+            told.setdefault(_key(r), str(r.started))
+    return told
 
 
 def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: timedelta,
@@ -152,8 +175,7 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: ti
             healthy = [r for r in rollouts if r.outcome in HEALTHY and _recent(str(r.started), cutoff)]
             told: dict[str, str] | None = mine.get("told")  # id -> start, of each rollout sent or taken stock of
             if told is None and ("failed" in mine or "healthy" in mine):  # a file from before `told`: what it already told
-                here = {_key(r): str(r.started) for r in rollouts}
-                told = {i: here.get(i, now.isoformat()) for i in (*mine.get("failed", ()), *mine.get("healthy", ()))}
+                told = _seed(list(rollouts), [*mine.get("failed", ()), *mine.get("healthy", ())], now)
             have = {k: s for k, s in (told or {}).items() if _recent(s, cutoff)}
             for r in (*reversed(failed), *reversed(healthy)):
                 if told is not None and _key(r) not in have:

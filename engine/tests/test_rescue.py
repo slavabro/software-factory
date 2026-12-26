@@ -1,7 +1,7 @@
 """The engine's rescue (engine/rescue.py): a repo merged ahead of the engine is one delivery cannot read, so the engine
 ships itself to it, once and only safely, or says the one reason it does not. Every reason is a typed value with its
-facts, carried by the delivery feed's message onto the Desk's "engine is older" finding; none is silent. Nothing here
-needs a Temporal server or GitHub: the client's reads and the check runs are stubbed."""
+facts, kept by the delivery feed as its verdict and shown on the Desk's "engine is older" finding; none is silent.
+Nothing here needs a Temporal server or GitHub: the client's reads and the check runs are stubbed."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from unittest import mock
 from engine import feeds, ops, rescue, schedules
 from engine.desk import pages
 from engine.factory import deploy_releases, enginedeploy, enginesource, install
-from engine.factory import merge_github
+from engine.factory import merge_github, merge_settings
 from engine.models import MACHINE
 from engine.rescue import Reason, Verdict
 from engine.settings import EngineSettings
@@ -25,6 +25,11 @@ from tests.repo_fixture import git, make_repo
 
 NEWER, RUNNING = "b" * 40, "a" * 40
 GATE, PLUMBING = "CI OK", ("CI retry",)
+
+
+def ours(gate: str = GATE, plumbing: tuple[str, ...] = PLUMBING) -> install.SourceRead:
+    """What the deploy source's code says of a repo's CI, as it comes through JSON (`merge_settings.ci_fields`)."""
+    return install.SourceRead({"gate_check": gate, "non_gating": list(plumbing)})
 
 
 def check(name: str, conclusion: str) -> Any:
@@ -48,7 +53,7 @@ class Facts(unittest.TestCase):
         self.descends = True
         self.policies: list[Any] = []
         self.own = schedules.Committed(Path("/clone"), "x/y", "origin/main", problem=schedules.behind("a key it predates"),
-                                       source_ci=install.SourceRead(GATE, PLUMBING))
+                                       source_ci=ours())
         case = self
 
         class Source:
@@ -109,13 +114,15 @@ class Facts(unittest.TestCase):
         self.on_the_desk(verdict)
         return verdict
 
-    def snapshot(self, said: str, problem: schedules.Problem) -> ops.EngineSnapshot:
-        """`ops.snapshot` with one repo that has `problem` and the delivery feed having last said `said`."""
+    def snapshot(self, verdict: str, problem: schedules.Problem, news: str = "") -> ops.EngineSnapshot:
+        """`ops.snapshot` with one repo that has `problem` and the delivery feed's last read having held `verdict`
+        (`FeedResult.verdict`), its message being the verdict and then `news`."""
         async def none(client: Any) -> list[Any]:
             return []
 
         async def views(client: Any, settings: Any) -> list[feeds.FeedView]:
-            return [feeds.FeedView("delivery", MACHINE, "", 60, 600, True, said, 1, None, False, "")]
+            said = "; ".join(x for x in (verdict, news) if x)
+            return [feeds.FeedView("delivery", MACHINE, "", 60, 600, True, said, 1, None, False, "", verdict)]
         with mock.patch.object(ops, "schedule_views", none), mock.patch.object(ops, "builds", none), \
                 mock.patch.object(ops, "feed_views", views), mock.patch.object(ops, "_departments", lambda: ()), \
                 mock.patch.object(ops, "_repo_view", lambda settings, entry, by_id, known: ops.RepoView(
@@ -170,6 +177,17 @@ class ReasonTest(Facts):
         self.judged(Reason.GATE, "unknown section [land]")
         self.assertEqual(self.policies, [])  # never a default policy to carry on with
 
+    def test_a_source_that_reads_the_repo_but_cannot_say_its_ci_is_gate(self):
+        # The source's code reads the repo (it is ahead of the engine), but its [ci] mapping failed: the read stands,
+        # and the rescue says `gate` rather than calling the repo's settings wrong or judging by a default.
+        self.own = schedules.Committed(Path("/clone"), "x/y", "origin/main", problem=schedules.behind("a key"),
+                                       source_ci=install.SourceRead(None, "AttributeError: no attribute 'gate'"))
+        self.judged(Reason.GATE, "AttributeError: no attribute 'gate'")
+        self.own = schedules.Committed(Path("/clone"), "x/y", "origin/main", problem=schedules.behind("a key"),
+                                       source_ci=install.SourceRead({"gate_check": GATE, "quorum": 2}))
+        self.judged(Reason.GATE, "a field this build cannot judge by", "quorum")  # never dropped to judge on
+        self.assertEqual(self.policies, [])
+
     def test_reason_github(self):
         with mock.patch.object(deploy_releases, "merges", side_effect=RuntimeError("gh: not logged in")):
             self.judged(Reason.GITHUB, "gh: not logged in")
@@ -179,8 +197,16 @@ class ReasonTest(Facts):
         self.judged(Reason.UNPASSED, f"past {RUNNING[:7]}", f"gate {GATE}", "1 plumbing", f"{NEWER[:7]} running")
 
     def test_reason_tried(self):
-        self.tried = [mock.Mock(commit=NEWER, deploy_id="20261225T091738Z")]  # whatever came of it, a person decides
-        self.assertEqual(self.judged(Reason.TRIED, NEWER[:7], "20261225T091738Z").commit, NEWER)
+        for state in ("failed", "unknown", "done"):  # whatever came of it, a person decides
+            with self.subTest(state):
+                self.tried = [mock.Mock(commit=NEWER, deploy_id="20261225T091738Z", state=state)]
+                self.assertEqual(self.judged(Reason.TRIED, NEWER[:7], "20261225T091738Z", state).commit, NEWER)
+
+    def test_a_deploy_of_it_under_way_is_busy_not_for_a_person(self):
+        # The read after `shipping`: the deploy it started runs, as planned. Nothing for a person to decide yet.
+        self.tried = [mock.Mock(commit=NEWER, deploy_id="20261225T091738Z", state="running")]
+        verdict = self.judged(Reason.BUSY, NEWER[:7], "under way", "20261225T091738Z")
+        self.assertNotIn("a person", verdict.detail)
 
     def test_reason_history(self):
         self.descends = False  # the running commit is not in its history: never back, never guessed at
@@ -195,7 +221,9 @@ class ReasonTest(Facts):
         verdict = self.judged(Reason.SHIPPING, "x/y is ahead of the engine", NEWER[:7], "20261216T200000Z")
         self.assertEqual((self.started, verdict.commit), ([NEWER], NEWER))
         self.assertEqual((self.refreshed, self.logged[0][2]), (1, "deploy"))  # fetched first; logged as the engine's own
-        self.tried = [mock.Mock(commit=NEWER, deploy_id="20261216T200000Z")]  # that deploy exists now
+        self.tried = [mock.Mock(commit=NEWER, deploy_id="20261216T200000Z", state="running")]  # that deploy runs now
+        self.assertIs(rescue.judge(self.settings).reason, Reason.BUSY)
+        self.tried = [mock.Mock(commit=NEWER, deploy_id="20261216T200000Z", state="failed")]  # and failed
         self.assertIs(rescue.judge(self.settings).reason, Reason.TRIED)
         self.assertEqual(self.started, [NEWER])  # once per commit
 
@@ -232,6 +260,17 @@ class ReasonTest(Facts):
         self.assertEqual(repo.problem, schedules.behind("a key it predates"))
         self.assertIsNone(rescue.explain(None, "engine rescue busy: x"))
 
+    def test_the_finding_shows_the_verdict_and_never_the_feeds_other_news(self):
+        # The feed's message also carries other products' delivery: none of it is the reason the engine has not shipped.
+        news = "slavabro/x/production: started #323"
+        (repo,) = self.snapshot("", schedules.behind("a key it predates"), news).repos  # a read with no verdict
+        self.assertEqual(repo.problem, schedules.behind("a key it predates"))
+        line = "engine rescue unpassed: no commit past aaaaaaa has passed its checks"
+        (repo,) = self.snapshot(line, schedules.behind("a key it predates"), news).repos
+        assert repo.problem is not None
+        self.assertIn(line, repo.problem.fix)
+        self.assertNotIn(news, repo.problem.detail + repo.problem.fix)
+
 
 class GateTest(Facts):
     """CI is judged by the repo's own gate and plumbing, as delivery judges it: the real verdict (`deploy_releases.ci`)
@@ -267,16 +306,27 @@ class GateTest(Facts):
         self.checks[NEWER] = (check(GATE, "success"), check("tests", "success"), check("CI retry", "failure"))
         self.assertEqual(deploy_releases.ci(Path("/clone"), NEWER, deploy_releases.Policy()), deploy_releases.FAILED)
         self.own = schedules.Committed(Path("/clone"), "x/y", "origin/main", problem=schedules.behind("a key"),
-                                       source_ci=install.SourceRead("", ()))  # what the old rescue judged by
+                                       source_ci=ours("", ()))  # what the old rescue judged by
         self.judged(Reason.UNPASSED, "gate every check", "0 plumbing", f"{NEWER[:7]} failed")
         self.own = schedules.Committed(Path("/clone"), "x/y", "origin/main", problem=schedules.behind("a key"),
-                                       source_ci=install.SourceRead(GATE, PLUMBING))  # the repo's own gate
+                                       source_ci=ours())  # the repo's own gate
         self.judged(Reason.SHIPPING, NEWER[:7])
 
-    def test_the_gate_comes_from_the_sources_own_settings_when_this_build_reads_them(self):
+    def test_the_policy_is_delivery_s_own_when_this_build_reads_the_sources_settings(self):
+        # Delivery compiles a repo's policy with `merge_settings.policy`: the rescue judges by that very policy.
         self.checks[NEWER] = (check(GATE, "success"), check("tests", "success"), check("CI retry", "failure"))
-        self.own = schedules.Committed(Path("/clone"), "x/y", "origin/main",
-                                       cfg=SimpleNamespace(ci=SimpleNamespace(gate=GATE, plumbing=list(PLUMBING))))
+        cfg = SimpleNamespace(ci=SimpleNamespace(gate=GATE, plumbing=list(PLUMBING)))
+        compiled = deploy_releases.Policy(**merge_settings.ci_fields(cfg))
+        self.own = schedules.Committed(Path("/clone"), "x/y", "origin/main", cfg=cfg)
+        with mock.patch.object(merge_settings, "policy", lambda got: compiled if got is cfg else None):
+            self.judged(Reason.SHIPPING, NEWER[:7])
+        self.assertIs(self.policies[0], compiled)
+
+    def test_the_sources_fields_make_the_policy_delivery_would_compile(self):
+        cfg = SimpleNamespace(ci=SimpleNamespace(gate=GATE, plumbing=list(PLUMBING)))
+        self.own = schedules.Committed(Path("/clone"), "x/y", "origin/main", problem=schedules.behind("a key"),
+                                       source_ci=install.SourceRead(dict(merge_settings.ci_fields(cfg))))
+        self.checks[NEWER] = (check(GATE, "success"), check("tests", "success"), check("CI retry", "success"))
         self.judged(Reason.SHIPPING, NEWER[:7])
         self.assertEqual((self.policies[0].gate_check, self.policies[0].non_gating), (GATE, PLUMBING))
 
@@ -296,14 +346,14 @@ class KeptWithTheReadTest(unittest.TestCase):
 
         def source_reads(root: Path, ref: str) -> install.SourceRead:
             asked.append((root, ref))
-            return install.SourceRead(GATE, PLUMBING)
+            return ours()
         with mock.patch.object(schedules.install, "source_reads", source_reads), \
                 mock.patch.object(schedules.install, "deploy_source_commit", lambda: "s1"), \
                 mock.patch.dict(schedules._COMMITTED, clear=True):
             first = schedules.read_committed(repo)
             again = schedules.read_committed(repo)
         assert first.problem is not None
-        self.assertEqual((first.problem.kind, first.source_ci), (schedules.BEHIND, install.SourceRead(GATE, PLUMBING)))
+        self.assertEqual((first.problem.kind, first.source_ci), (schedules.BEHIND, ours()))
         self.assertIs(again, first)
         self.assertEqual(asked, [(repo.resolve(), "origin/main")])  # one run of the source's code for both reads
 

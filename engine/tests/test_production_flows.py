@@ -327,6 +327,53 @@ class WatchTest(WithRecord):
         self.assertEqual(events, [])  # an instance with neither memory never read rollouts: it takes stock
         self.assertEqual(set(state["seen"][eu]["told"]), {"41", "42"})
 
+    def test_the_read_at_the_upgrade_sends_none_of_the_history_an_older_engine_had_passed(self):
+        # The upgrade to this build is itself an engine switch: the record's read widens to the whole history while the
+        # older engine's memory holds its last window (3 ids). What ended before that window's newest started was past
+        # when it was written: none of it is sent. A rollout that ended after that start was not yet told: sent once.
+        eu = "production/eu"
+        history = [replace(deployed(str(n), minutes(n * 10 - 1000)), ended=minutes(n * 10 - 995).isoformat())
+                   for n in range(100)]
+        late = replace(deployed("50b", minutes(-520)), ended=minutes(-5).isoformat())  # slow: ended after the window's
+        older = {"seen": {eu: {"healthy": ["97", "98", "99"], "failed": [], "outcomes": {}}}, "looks": []}
+        events, state = watch.changes([view(eu, rollouts=[*history[::-1], late])], older, minutes(0), KEPT)
+        self.assertEqual([e["id"] for e in events], ["rollout.succeeded:production/eu:50b"])
+        self.assertEqual(len(state["seen"][eu]["told"]), 101)
+        events, _ = watch.changes([view(eu, rollouts=[*history[::-1], late])], state, minutes(1), KEPT)
+        self.assertEqual(events, [])
+
+    def test_a_start_with_no_zone_is_utc_and_ages_out_like_any_other(self):
+        eu = "production/eu"
+        naive = deploy_model.Rollout("a" * 40, minutes(-1).replace(tzinfo=None).isoformat(), "deployed", id="41")
+        events, state = watch.changes([view(eu, rollouts=[])], {}, minutes(0), KEPT)
+        events, state = watch.changes([view(eu, rollouts=[naive])], state, minutes(1), KEPT)
+        self.assertEqual([e["id"] for e in events], ["rollout.succeeded:production/eu:41"])  # sent once
+        events, state = watch.changes([view(eu, rollouts=[naive])], state, minutes(2), KEPT)
+        self.assertEqual(events, [])
+        events, state = watch.changes([view(eu, rollouts=[naive])], state, minutes(0) + KEPT, KEPT)
+        self.assertEqual((events, state["seen"][eu]["told"]), ([], {}))  # past the retention: not news, not kept
+
+    def test_a_start_that_cannot_be_read_is_kept_never_dropped(self):
+        eu = "production/eu"
+        unread = deploy_model.Rollout("a" * 40, "sometime on Tuesday", "deployed", id="41")
+        events, state = watch.changes([view(eu, rollouts=[])], {}, minutes(0), KEPT)
+        events, state = watch.changes([view(eu, rollouts=[unread])], state, minutes(1), KEPT)
+        self.assertEqual([e["id"] for e in events], ["rollout.succeeded:production/eu:41"])  # news, once
+        far = minutes(0) + 10 * KEPT
+        events, state = watch.changes([view(eu, rollouts=[unread])], state, far, KEPT)
+        self.assertEqual((events, list(state["seen"][eu]["told"])), ([], ["41"]))  # kept: never sent twice
+
+    def test_an_older_engines_told_id_gone_from_the_read_is_kept_from_now_then_dropped(self):
+        eu = "production/eu"
+        older = {"seen": {eu: {"healthy": ["40"], "failed": ["39"], "outcomes": {}}}, "looks": []}
+        events, state = watch.changes([view(eu, rollouts=[])], older, minutes(0), KEPT)
+        self.assertEqual(events, [])  # seeded, not sent
+        self.assertEqual(state["seen"][eu]["told"], {"39": minutes(0).isoformat(), "40": minutes(0).isoformat()})
+        events, state = watch.changes([view(eu, rollouts=[])], state, minutes(0) + KEPT - timedelta(minutes=1), KEPT)
+        self.assertEqual(set(state["seen"][eu]["told"]), {"39", "40"})
+        events, state = watch.changes([view(eu, rollouts=[])], state, minutes(1) + KEPT, KEPT)
+        self.assertEqual(state["seen"][eu]["told"], {})  # dropped after the retention, counted from when it was seeded
+
     def test_a_rollout_older_than_the_retention_is_not_news_and_is_dropped(self):
         eu = "production/eu"
         recent, old = deployed("41", minutes(-1)), deployed("40", T0 - KEPT - timedelta(minutes=1))

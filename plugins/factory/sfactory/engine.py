@@ -50,6 +50,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from . import enginesource, hostos, locks, pin
 
@@ -530,7 +531,12 @@ from sfactory import config, flow
 cfg = config.load_ref(sys.argv[2], sys.argv[3])
 with flow.at_ref(sys.argv[2], sys.argv[3]):
     pass
-print(json.dumps({"gate": cfg.ci.gate, "plumbing": list(cfg.ci.plumbing)}))
+try:  # the exit code alone says whether the code reads the repo; what CI's verdict depends on is said after, or why not
+    from sfactory.merge import settings
+    said = {"ci": settings.ci_fields(cfg)}
+except Exception as e:
+    said = {"ci": None, "problem": f"{type(e).__name__}: {e}"[:300]}
+print(json.dumps(said))
 """
 
 
@@ -544,19 +550,34 @@ def deploy_source_commit() -> str:
 
 @dataclass(frozen=True)
 class SourceRead:
-    """What the deploy source's code made of a repo's settings: its CI gate and plumbing (what CI's verdict on a commit
-    depends on)."""
-    gate: str
-    plumbing: tuple[str, ...]
+    """The deploy source's code reads a repo's settings that the running build refuses. `ci`: the fields of the policy
+    CI's verdict on a commit depends on, as that code maps the repo's `[ci]` (`merge_settings.ci_fields`); None when it
+    could not say them, and `ci_problem` says why. That the code reads the repo never rests on `ci`."""
+    ci: dict[str, Any] | None = None
+    ci_problem: str = ""
+
+
+def _said_ci(stdout: str) -> SourceRead:
+    """What READS_CODE printed after its read (its last line): the CI fields, or why there are none. Never raises."""
+    try:
+        got = json.loads(stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return SourceRead(None, "the deploy source's code printed no CI settings")
+    ci = got.get("ci") if isinstance(got, dict) else None
+    if isinstance(ci, dict):
+        return SourceRead(ci)
+    problem = got.get("problem") if isinstance(got, dict) else None
+    return SourceRead(None, str(problem or "the deploy source's code printed no CI settings"))
 
 
 def source_reads(root: Path, ref: str) -> SourceRead | None:
     """What the deploy source's code (what a deploy would build) reads of `ref` of the repo at `root`, when it reads it
     without a refusal while the running build does not: the repo moved ahead of the engine (a key, a section, a flow
     field this build predates), which is not the repo's mistake and is put right by a deploy. The one runner of the
-    source's code. It asks the code, never reads the error's words, so it holds for any change the factory makes to what
-    it reads. None when nothing can be said (no deploy source, none on disk, a source already at this build's commit,
-    the check failing). A read of our own code: the activity that asks it bounds how long."""
+    source's code. Whether it reads is its exit code alone (`load_ref` and `at_ref`): it asks the code, never reads the
+    error's words, so it holds for any change the factory makes to what it reads; the CI fields it says after are
+    optional (`SourceRead.ci`). None when nothing can be said (no deploy source, none on disk, a source already at this
+    build's commit, the check failing). A read of our own code: the activity that asks it bounds how long."""
     try:
         source = deploy_source()
     except enginesource.SourceError:
@@ -577,8 +598,7 @@ def source_reads(root: Path, ref: str) -> SourceRead | None:
         return None
     if done.returncode != 0:
         return None
-    got = json.loads(done.stdout.strip().splitlines()[-1])
-    return SourceRead(str(got["gate"]), tuple(str(p) for p in got["plumbing"]))
+    return _said_ci(done.stdout)
 
 
 def newer_reads(root: Path, ref: str) -> bool:

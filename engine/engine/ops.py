@@ -866,19 +866,19 @@ async def builds(client: Client) -> list[BuildView]:
     return out
 
 
-async def _delivery_said(client: Client, settings: EngineSettings) -> str:
-    """What the delivery feed last said (its result's message, the one every face reads); "" when it has said nothing or
-    the server cannot be asked."""
+async def _rescue_verdict(client: Client, settings: EngineSettings) -> str:
+    """The engine rescue's last verdict, as the delivery feed keeps it apart from its news (`FeedResult.verdict`); ""
+    when it has none (every repo read) or the server cannot be asked."""
     try:
         views = await feed_views(client, settings)
     except RPCError:
         return ""
-    return next((v.message for v in views if v.kind == "delivery" and v.subject == MACHINE), "")
+    return next((v.verdict for v in views if v.kind == "delivery" and v.subject == MACHINE), "")
 
 
 async def snapshot(client: Client, settings: EngineSettings) -> EngineSnapshot:
     """Everything the engine is now: schedules, each repo and its flows' schedules, builds, settings (runs are in the
-    run log: factory runlog). A repo the engine is behind says what the delivery feed last said of it (`rescue`).
+    run log: factory runlog). A repo the engine is behind says the rescue's last verdict (`rescue`).
     Only Temporal calls run on the event loop; git and file reads run in a thread."""
     from engine import rescue  # it builds on this module
 
@@ -888,8 +888,8 @@ async def snapshot(client: Client, settings: EngineSettings) -> EngineSnapshot:
     known = frozenset(d for d, _ in names)
     repos = await asyncio.to_thread(lambda: tuple(_repo_view(settings, entry, by_id, known)
                                                   for entry in settings.repos))
-    said = await _delivery_said(client, settings)
-    repos = tuple(replace(r, problem=rescue.explain(r.problem, said)) for r in repos)
+    verdict = await _rescue_verdict(client, settings)
+    repos = tuple(replace(r, problem=rescue.explain(r.problem, verdict)) for r in repos)
     built = await builds(client)
     return EngineSnapshot(
         settings=settings,

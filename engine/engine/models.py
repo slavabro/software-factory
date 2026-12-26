@@ -248,6 +248,7 @@ class FeedResult(BaseModel):
     changed: int = 0
     events: list[str] = Field(default_factory=list)
     message: str = ""
+    verdict: str = ""  # a state the read holds of its subject, kept apart from its news (delivery: the engine rescue's)
 
 
 class PrListenInput(BaseModel):

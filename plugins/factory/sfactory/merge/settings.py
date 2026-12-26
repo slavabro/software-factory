@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import TypedDict
 
 from .. import config as config_mod
 from .. import runner
@@ -63,11 +64,22 @@ def command_hold(command: str, cwd: Path):
     return hold
 
 
+class CiFields(TypedDict):
+    gate_check: str
+    non_gating: tuple[str, ...]
+
+
+def ci_fields(cfg: Config) -> CiFields:
+    """The fields of the policy that CI's verdict on a commit depends on (`checks.judge`, `deploy_releases.ci`), from
+    `[ci]`: the one mapping of them. `policy` builds on it, and the engine's rescue has the deploy source's own code run
+    it for a repo the running build refuses (`install.READS_CODE`), so the two never judge CI by different policies."""
+    return CiFields(gate_check=cfg.ci.gate, non_gating=tuple(cfg.ci.plumbing))
+
+
 def policy(cfg: Config) -> Policy:
     m = cfg.merge
     review = command_review(m.review_check, cfg.root) if m.review_check else heading_review(m.review_block) if m.review_block else None
-    return Policy(gate_check=cfg.ci.gate, hold_label=m.hold_label,
+    return Policy(**ci_fields(cfg), hold_label=m.hold_label,
                   docs_only=tuple(glob_regex(g) for g in m.docs_only),
                   protected=tuple(glob_regex(g) for p in config_mod.protected_paths(cfg) for g in (p, f"{p}/**")),
-                  light_check=m.light_check, review=review, review_exempt=tuple(m.review_exempt),
-                  non_gating=tuple(cfg.ci.plumbing))
+                  light_check=m.light_check, review=review, review_exempt=tuple(m.review_exempt))

@@ -345,6 +345,7 @@ class DeliveryKindTest(unittest.IsolatedAsyncioTestCase):
                 ctx = feeds.Context(None, EngineSettings(), None)  # type: ignore[arg-type]
                 result, _ = await feeds.kinds()["delivery"].read(ctx, FeedRef(kind="delivery"), False)
             self.assertEqual(result.message, message, verdict.reason)
+            self.assertEqual(result.verdict, verdict.line)  # kept apart from the news: what the finding shows
 
 
 class TasksReadTest(unittest.TestCase):

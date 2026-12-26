@@ -88,6 +88,7 @@ class FeedWorkflow:
         return {"kind": self.ref.kind, "pull_seconds": self.ref.pull_seconds,
                 "reconcile_seconds": self.ref.reconcile_seconds, "ok": last.ok if last else None,
                 "changed": last.changed if last else 0, "message": last.message if last else "",
+                "verdict": last.verdict if last else "",
                 "read_at": self.read_at, "changed_at": self.changed_at}
 
     @workflow.run
