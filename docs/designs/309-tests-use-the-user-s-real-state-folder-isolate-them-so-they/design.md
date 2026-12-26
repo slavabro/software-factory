@@ -105,9 +105,9 @@ Fixtures reused: `shell`, `answer`, `event` of `tests/test_agentresult.py`.
 
 ## Acceptance Criteria
 
-- [ ] `BOX_SIGNATURES["claude-stream"]` in `plugins/factory/sfactory/agentresult.py` matches `unable to open database file` in a failed shell result and nowhere else (test 1).
-- [ ] `test_a_second_deploy_is_refused_while_one_runs` in `engine/tests/test_desk.py` skips inside a run and still runs outside (reading the code).
-- [ ] `engine/tests/__init__.py` exports `IN_A_RUN`, and `IsolationTest` passes (test 3).
+- [x] `BOX_SIGNATURES["claude-stream"]` in `plugins/factory/sfactory/agentresult.py` matches `unable to open database file` in a failed shell result and nowhere else (test 1).
+- [x] `test_a_second_deploy_is_refused_while_one_runs` in `engine/tests/test_desk.py` skips inside a run and still runs outside (reading the code).
+- [x] `engine/tests/__init__.py` exports `IN_A_RUN`, and `IsolationTest` passes (test 3).
 
 ## Open Questions
 
