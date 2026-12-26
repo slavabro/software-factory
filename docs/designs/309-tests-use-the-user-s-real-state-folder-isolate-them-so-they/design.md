@@ -107,10 +107,10 @@ Fixtures reused: `shell`, `answer`, `event` in `tests/test_agentresult.py`.
 
 ## Acceptance Criteria
 
-- [ ] `BOX_SIGNATURES["claude-stream"]` in `plugins/factory/sfactory/agentresult.py` matches `unable to open database file` (test 1).
-- [ ] That text in a passing command's output, in the agent's words, or as partial text is not a refusal (test 1).
-- [ ] `test_a_second_deploy_is_refused_while_one_runs` skips when launched inside a run and still runs outside (reading the code).
-- [ ] The engine tests inside the box end with no failure: pass or skip (run in the box).
+- [x] `BOX_SIGNATURES["claude-stream"]` in `plugins/factory/sfactory/agentresult.py` matches `unable to open database file` (test 1).
+- [x] That text in a passing command's output, in the agent's words, or as partial text is not a refusal (test 1).
+- [x] `test_a_second_deploy_is_refused_while_one_runs` skips when launched inside a run and still runs outside (reading the code).
+- [x] The engine tests inside the box end with no failure: pass or skip (run in the box).
 
 ## Open Questions
 
