@@ -134,14 +134,16 @@ class MeasureTest(unittest.TestCase):
 
 
 class FindingTest(unittest.TestCase):
-    def test_finding_names_top_step_and_refuses_few_runs(self) -> None:
+    def test_finding_names_top_step_and_says_how_many_runs_it_rests_on(self) -> None:
         def finished(rid: str, start: float, build: float, wait: float) -> runlog.Run:
             return run(rid, start, start + build + wait, "ok", [
                 step(1, "build", start, start + build, "ok"),
                 step(2, "approve", start + build, start + build + wait, "approved", person=True)])
 
         two = [finished("a", 0, 1200, 800), finished("b", 5000, 1200, 800)]
-        self.assertIsNone(flowstats.finding(flowstats.measure(two, KINDS, {}), KINDS))
+        few = flowstats.finding(flowstats.measure(two, KINDS, {}), KINDS)
+        assert few is not None
+        self.assertEqual((few.step, few.runs), ("build", 2))  # however few: the page says how many
         runs = [*two, finished("c", 10000, 1200, 800), run("d", 20000, 20100, "failed", [])]
         found = flowstats.finding(flowstats.measure(runs, KINDS, {}), KINDS)
         assert found is not None

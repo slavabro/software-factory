@@ -1226,7 +1226,7 @@ class TimingRenderTest(unittest.TestCase):
         for key, shown in (("wall", "33 min"), ("finish", "75%"), ("sent-back", "0%")):
             self.assertIn(f'<a href="/runs?project=demo&amp;process=feature&amp;figure={key}">{shown}</a>', part)
         few = pages.flow_page(settings, self.timed(self.enough()[:2]), None)
-        self.assertIn("Only 2 runs finished so far; 3 are needed to say where the time goes.", few)
+        self.assertIn("over 2 runs so far.", few)  # however few: it says how many it rests on
         bare = [replace(r, steps=[]) for r in self.enough()]
         self.assertIn("No step time was recorded so far.", pages.flow_page(settings, self.timed(bare), None))
         flow = "feature"

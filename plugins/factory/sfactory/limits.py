@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import math
 import sqlite3
 import statistics
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -25,6 +26,17 @@ from . import config as config_mod
 from . import flowstats, runlog, sdlc
 
 CASE_KEY = "limits"  # the key of support's case for a crossing (`support.reported`)
+
+
+# How many a median must rest on before one value alone can't set it: the least the lead time is judged from
+# source: the median's breakdown point is one half (Huber, Robust Statistics, 1981): among fewer than three, one value is half
+MEDIAN_LEAST = 3
+
+
+def least(limit_percent: int) -> int:
+    """How many a share must rest on before it is judged against its limit: enough that no one of them carries it over
+    by itself (one of n is 100/n percent of it), derived from the person's own limit."""
+    return max(1, math.ceil(100 / limit_percent)) if limit_percent > 0 else 1
 
 
 @dataclass(frozen=True)
@@ -157,13 +169,13 @@ def judge(runs: Mapping[str, Sequence[runlog.Run]], plans: Mapping[str, Sequence
     machine, repeated = sum(t.machine for t in tasks), sum(t.repeated for t in tasks)
     landings, rollouts = sum(r.landings for r in rules), sum(r.troubled for r in rules)
     ages = [flowstats.seconds(r.started, end) or 0.0 for rs in live.values() for r in rs if not r.ended]
-    least = flowstats.MIN_RUNS
     values: dict[str, tuple[float | None, int, int]] = {  # key → (value, backing, least)
-        "lead_hours": (statistics.median(done) / 3600 if done else None, len(done), least),
+        "lead_hours": (statistics.median(done) / 3600 if done else None, len(done), MEDIAN_LEAST),
         "open_hours": (max(ages) / 3600 if ages else None, len(ages), 1),  # one change open too long is enough
-        "failed_percent": (100 * failed / ended if ended else None, ended, least),
-        "repeated_percent": (100 * repeated / machine if machine else None, len(tasks), least),
-        "rollout_failed_percent": (100 * rollouts / landings if landings else None, landings, least),
+        "failed_percent": (100 * failed / ended if ended else None, ended, least(limits.failed_percent)),
+        "repeated_percent": (100 * repeated / machine if machine else None, len(tasks), least(limits.repeated_percent)),
+        "rollout_failed_percent": (100 * rollouts / landings if landings else None, landings,
+                                   least(limits.rollout_failed_percent)),
     }
     figures = tuple(Figure(key, words, key.rpartition("_")[2], values[key][0], getattr(limits, key), values[key][1],
                            values[key][2]) for key, words in config_mod.LIMIT_WORDS.items())

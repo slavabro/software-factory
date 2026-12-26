@@ -196,7 +196,7 @@ class Writer(Folder):
             with self.subTest(name):
                 self.assertEqual([f for f, body in text.items() if name in body], [])
         replacers = [f for f, body in text.items() if f.startswith("plugins/factory/sfactory/reports/") and "os.replace(" in body]
-        self.assertEqual(sorted(replacers), ["plugins/factory/sfactory/reports/fill.py", "plugins/factory/sfactory/reports/model.py"])
+        self.assertEqual(sorted(replacers), ["plugins/factory/sfactory/reports/model.py"])  # step times are the run store's
         self.assertEqual(text["plugins/factory/sfactory/reports/model.py"].count("os.replace("), 1)  # `update`, reached by `set_blocks`
 
 

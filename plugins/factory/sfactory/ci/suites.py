@@ -40,8 +40,14 @@ class Suite:
     list: str = ""  # command: prints one unit per line
     run: str = ""  # command: runs the units it is given where `{units}` stands
     setup: tuple[str, ...] = ()  # what the job installs first (the workflow runs it; the planner never needs it)
-    budget_seconds: int = 90  # what one shard may take: the count follows from it
-    max_shards: int = 6  # the ceiling: a shard also pays its setup
+    # what one shard may take: the count follows from it (shards.count_for)
+    # chosen: a shard's time trades this suite's wall-clock against the runners every other run shares, and the CI
+    # system reports no shard's setup time it could be derived from
+    budget_seconds: int = 90
+    # the most of its shards at once
+    # chosen: how many of a suite's shards run side by side is a concurrency a person sets: the runners are shared
+    # with every other run, and each shard pays its own setup
+    max_shards: int = 6
 
 
 @dataclass(frozen=True)

@@ -128,12 +128,21 @@ class CiRenderTest(unittest.TestCase):
         slow = job("Frontend", created=NOW - 650, started=NOW - 300, finished=NOW - 200)
         p = pipeline(jobs=(job("Pick runner", created=NOW - 700), job("Tests", created=NOW - 650), slow,
                            job("CI OK", created=NOW - 150, started=NOW - 140, finished=NOW - 130)))
-        html = ci_pages.ci_pipeline_page(self.settings, "demo", "CI OK", ci_view.build(p, SETTINGS, ("Pick runner",)),
-                                         NOW)
+        def earlier(i: int) -> M.Pipeline:  # a run of the same workflow before it, each wait a few seconds
+            t = NOW - 5000 - 100 * i
+            return replace(pipeline(f"h{i}", jobs=(job("Tests", created=t, started=t + 5 + i, finished=t + 60),
+                                                    job("Frontend", created=t, started=t + 5 + i, finished=t + 60))),
+                           created=t)
+        history = [earlier(i) for i in range(4)]
+        html = ci_pages.ci_pipeline_page(self.settings, "demo", "CI OK",
+                                         ci_view.build(p, SETTINGS, ("Pick runner",), history), NOW)
         self.assertIn("<h2>◆ Gate</h2>", html)
         self.assertIn("CI OK passed: all 2 checks passed in", html)  # the decision first
-        self.assertIn("waited</span></span> 5 min 50 s for a runner", html)  # a long wait is marked on its row
+        self.assertIn("waited</span></span> 5 min 50 s for a runner", html)  # past how long it usually waits: marked
         self.assertIn("Jobs waited up to 5 min 50 s for a runner.", html)  # and said once in the finding
+        bare = ci_pages.ci_pipeline_page(self.settings, "demo", "CI OK", ci_view.build(p, SETTINGS, ("Pick runner",)),
+                                         NOW)
+        self.assertNotIn("for a runner.", bare)  # no usual wait to say it against: nothing is marked
         self.assertIn("Pick runner", html.split("Technical details")[1])  # the router: mechanics, not a stage
         self.assertIn('class="seg wait ', html)  # the wait drawn dashed on the timeline (detail.timeline)
         self.assertIn('aria-label="waited 5 min 50 s, took 1 min 40 s"', html)  # and said in words

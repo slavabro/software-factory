@@ -161,6 +161,11 @@ class Shared:
     # machine's pause taken for one; the Desk, the API and `factory engine settings` change it
     # chosen: a worker's death, a stuck server or a hung browser has no event anyone hears, only its silence
     heartbeat_timeout_seconds: int = 180
+    # how long Temporal keeps a closed workflow's history, the namespace's retention (engine/ops.py ensure_namespace
+    # sets it), and so how far back a reader of history looks: what a step, a check or a day usually takes is read from
+    # this much of it (sfactory/ui/fmt.py spread); 30 days is what the namespace kept before it was a setting
+    # chosen: how long Temporal keeps what it ran is the operator's policy, its disk against how far back it reads
+    retention_days: int = 30
 
 
 def shared(path: Path | None = None) -> Shared:

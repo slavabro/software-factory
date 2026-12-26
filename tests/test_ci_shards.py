@@ -95,7 +95,9 @@ class EstimateTest(unittest.TestCase):
         self.assertEqual(got, {"a": 1.0, "b": 3.0, "c": 5.0, "new": 3.0})
 
     def test_with_nothing_known_every_unit_counts_the_same(self):
-        self.assertEqual(shards.estimate(["a", "b"], {}), {"a": shards.UNKNOWN_SECONDS, "b": shards.UNKNOWN_SECONDS})
+        got = shards.estimate(["a", "b", "c", "d"], {})
+        self.assertEqual(len(set(got.values())), 1)  # one weight each, whatever it is
+        self.assertEqual(shards.assign(got, 2).shards, (("a", "c"), ("b", "d")))  # so they are dealt evenly
 
     def test_a_unit_is_only_in_the_answer_once(self):
         self.assertEqual(sorted(shards.estimate(["a", "a", "b"], {})), ["a", "b"])

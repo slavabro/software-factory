@@ -30,11 +30,6 @@ from engine.factory import ci_model, install, runlog, ui, ui_detail, ui_fmt, ui_
 from engine.readings import Reading
 from engine.settings import EngineSettings
 
-USUAL_DAYS = 14  # a usual day's spend: the median of this many days before today
-TREND_DAYS = 14  # the trends' window, and the history a step's usual is taken from
-SLOW = 2.0  # a run is slow in a step past this many times the step's usual
-FEW = 3  # a usual needs this many samples; a chart from fewer says how few
-SPEND_DAYS = max(TREND_DAYS, USUAL_DAYS + 1)  # the spend the Overview reads: its trend's days, and a usual day's
 RELEASE_KEYS = ("ships", "waits", "rolling", "held", "paused")  # an environment with something on its way
 
 # What is not built yet, the window it will fill and the backlog item that owns it (the factory's own tasks).
@@ -75,7 +70,7 @@ class Reads:
     github: dict[str, RepoGitHub] = field(default_factory=dict)  # repo root → main's CI and the factory's PRs
     waiting: list[dict[str, Any]] = field(default_factory=list)  # ops.inbox: decisions, oldest first
     answered_today: int = 0  # decisions answered through ops since midnight
-    runs: list[Any] = field(default_factory=list)  # runlog.Run started in the last TREND_DAYS, newest first
+    runs: list[Any] = field(default_factory=list)  # runlog.Run started in the last `days`, newest first
     running: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its open runs (ops.FlowRunNow), named
     steps: dict[str, Reading[Any]] = field(default_factory=dict)  # project → process → step id → name (ops.flow_step_names)
     ci: dict[str, Reading[Any]] = field(default_factory=dict)  # project → its CI snapshot (sfactory/ci/model.py)
@@ -86,6 +81,9 @@ class Reads:
     plan: ops.DeployPlan | None = None
     now: float = 0.0  # seconds since the epoch, as the page was read
     glance: int = ui_tokens.GLANCE  # items a list shows besides what needs you (engine.toml glance, display.py)
+    # the window every trend draws and every usual is read from: the history the record keeps (engine.toml
+    # retention_days, ops.ensure_namespace), so the page shows what Temporal holds, no more and no less
+    days: int = install.Shared.retention_days
     # the kept reads some of these came from (None: given as they are, as in tests): with no value yet, what they
     # hold is unknown (being read, or couldn't be read and why), never none
     runs_read: Reading[Any] | None = None  # the run log's runs (overview.runs); its error: the runs are unknown
@@ -382,10 +380,9 @@ def failed_runs(r: Reads, form: str) -> list[Problem]:
 
 
 def spend_usual(costs: Any) -> float | None:
-    """A usual day's spend: the median of the USUAL_DAYS days before today (none from fewer than three)."""
-    before = [float(v) for _, v in costs.by_day[:-1]][-USUAL_DAYS:]
-    usual = ui_fmt.usual(before)
-    return float(usual) if usual is not None else None
+    """A usual day's spend: the median of the window's days before today (ui_fmt.spread: none from fewer than four)."""
+    usual = ui_fmt.spread([float(v) for _, v in costs.by_day[:-1]])
+    return usual.median if usual is not None else None
 
 
 def waits_sentence(r: Reads) -> str:
@@ -517,20 +514,15 @@ def backlog_stop(r: Reads) -> Stop:
     return Stop("Backlog", "/backlog", _unit(total["open"], "open"), joined(note or "none blocked", partial))
 
 
-def step_usuals(runs: list[Any]) -> dict[tuple[str, str], float]:
-    """Each (process, step)'s usual time: the median of its finished attempts in the trend window, from FEW or more."""
+def step_usuals(runs: list[Any]) -> dict[tuple[str, str], ui_fmt.Spread]:
+    """Each (process, step)'s usual time: the spread of its finished attempts in the window (ui_fmt.spread)."""
     took: dict[tuple[str, str], list[float]] = {}
     for run in runs:
         for st in run.steps:
             b, x = _ts(st.begun), _ts(st.ended)
             if b is not None and x is not None:
                 took.setdefault((run.process, st.step), []).append(x - b)
-    out: dict[tuple[str, str], float] = {}
-    for key, samples in took.items():
-        usual = ui_fmt.usual(samples) if len(samples) >= FEW else None
-        if usual is not None:
-            out[key] = float(usual)
-    return out
+    return {key: usual for key, samples in took.items() if (usual := ui_fmt.spread(samples)) is not None}
 
 
 def open_runs(r: Reads) -> list[Any]:
@@ -565,11 +557,11 @@ def running_stop(r: Reads) -> Stop:
     for where, _, _ in rows:
         by[where] = by.get(where, 0) + 1
     at = ", ".join(f"{n} at {where}" for where, n in sorted(by.items(), key=lambda i: -i[1]))
-    slow = [(where, key, t) for where, key, t in rows if t is not None and (u := usual.get(key)) and t > SLOW * u]
+    slow = [(where, key, t) for where, key, t in rows if (u := usual.get(key)) is not None and u.outside(t)]
     flag = mark("degraded", f"{len(slow)} slow") if slow else ""
     if slow:
         where, key, t = max(slow, key=lambda x: x[2] or 0)
-        at += f"; {where} for {age(t)}, usually {age(usual[key])}"
+        at += f"; {where} for {age(t)}, usually {age(usual[key].median)}"
     if runs_unknown(r):
         at += "; no usual to compare: " + ("the runs are being read" if runs_reading(r)
                                            else "the run log couldn’t be read")
@@ -927,7 +919,7 @@ def run_mark(run: Any) -> tuple[str, str]:
 def by_day(r: Reads, settings: EngineSettings) -> list[str]:
     """The trend's days in the engine's time zone, oldest first, today last (ISO dates)."""
     today = datetime.fromtimestamp(r.now, settings.zone).date()
-    return [(today - timedelta(days=i)).isoformat() for i in range(TREND_DAYS - 1, -1, -1)]
+    return [(today - timedelta(days=i)).isoformat() for i in range(r.days - 1, -1, -1)]
 
 
 def day_words(iso: str) -> str:
@@ -967,10 +959,10 @@ def runs_trend(r: Reads, settings: EngineSettings) -> str:
     tally = {k: int(sum(v.values())) for k, v in parts.items()}
     total = sum(tally.values())
     if not total:
-        return tile("Runs per day", "/runs", empty(f"No flow ran in the last {TREND_DAYS} days."), fact="0")
+        return tile("Runs per day", "/runs", empty(f"No flow ran in the last {r.days} days."), fact="0")
     whole = [sum(parts[k][d] for k in pages.RUN_OUTCOMES) for d in days]
     chart = str(ui.bars([parts["finished"][d] + parts["open"][d] for d in days],
-                        f"Runs per day, the last {TREND_DAYS} days, today last",
+                        f"Runs per day, the last {r.days} days, today last",
                         last=peak_words(days, whole, lambda v: str(int(v))),
                         hollow=[parts["didnt_finish"][d] for d in days],
                         dashed=[parts["didnt_start"][d] for d in days], wide=True, now=False))
@@ -993,7 +985,7 @@ def runs_trend(r: Reads, settings: EngineSettings) -> str:
 
     said = ", ".join(pages.tally_words(tally)) or "all finished"
     return tile("Runs per day", "/runs", chart + key + latest,
-                fact=f'{total} <span class="note">in {TREND_DAYS} days · {said}</span>')
+                fact=f'{total} <span class="note">in {r.days} days · {said}</span>')
 
 
 def spend_trend(r: Reads) -> str:
@@ -1002,7 +994,7 @@ def spend_trend(r: Reads) -> str:
         return tile("Spend per day", "/costs", f"<p>{shown(read, '')}</p>" if read else empty("Not read yet."))
     c = read.value
     usual = spend_usual(c)
-    window = c.by_day[-TREND_DAYS:]  # the engine's days (ops.costs_view), today last
+    window = c.by_day[-r.days:]  # the engine's days (ops.costs_view), today last
     days, values = [d for d, _ in window], [float(v) for _, v in window]
     chart = str(ui.bars(values, f"Spend per day, the last {len(values)} days, today last", wide=True,
                         last=peak_words(days, values, lambda v: str(usd(v)))))
@@ -1032,15 +1024,14 @@ def ci_trend(r: Reads) -> str:
         return tile("CI minutes per run", "/ci", f"<p>{got[0]} <span class=\"note\">{got[1]}</span></p>"
                     if got[1] else as_of(*reads, now=r.now))
     pipes = sorted((p for snap in snapshots(r) for p in snap.pipelines if p.state in ("passed", "failed")
-                    and p.took() is not None and (p.created or 0) >= r.now - timedelta(days=TREND_DAYS).total_seconds()),
+                    and p.took() is not None and (p.created or 0) >= r.now - timedelta(days=r.days).total_seconds()),
                    key=lambda p: p.created or 0)  # the trend's days, as every trend on the page
-    if len(pipes) < FEW:
-        return tile("CI minutes per run", "/ci", empty(f"{plural(len(pipes), 'finished run')} so far: too few to "
-                                                       "draw."))
+    if not pipes:
+        return tile("CI minutes per run", "/ci", empty(f"No CI run finished in the last {r.days} days."))
     waited = [p.waited(r.now) for p in pipes]
     ran = [max(0.0, (p.took() or 0.0) - w) / 60 for p, w in zip(pipes, waited)]
     wait = [w / 60 for w in waited]
-    usual = ui_fmt.usual([(p.took() or 0.0) for p in pipes])
+    usual = ui_fmt.spread([p.took() for p in pipes])
     chart = str(ui.bars(ran, f"Minutes per CI run, the newest {len(pipes)} across projects", hollow=wait, wide=True,
                         now=False))
     key = str(ui.legend(("now", "running"), ("hollow", "waiting for a runner")))
@@ -1048,8 +1039,8 @@ def ci_trend(r: Reads) -> str:
     failed = sum(1 for p in pipes if p.state == "failed")
     note = (f'<p class="note">The longest: {e(longest.workflow)}, {e(str(ui_fmt.duration(longest.took())))}. '
             f'{plural(failed, "run")} failed of {len(pipes)}.</p>')
-    fact = (f'{ui_fmt.duration(usual)} <span class="note">a usual run · the newest {len(pipes)}</span>'
-            if usual is not None else "—")
+    fact = (f'{ui_fmt.duration(usual.median)} <span class="note">a usual run · the newest {len(pipes)}</span>'
+            if usual is not None else f'— <span class="note">not enough history yet · {plural(len(pipes), "run")}</span>')
     return tile("CI minutes per run", "/ci", chart + key + note + as_of(*reads, now=r.now), fact=fact)
 
 
@@ -1067,7 +1058,7 @@ def steps_trend(r: Reads) -> str:
                 spent.setdefault((x.project, x.process, st.step), []).append(max(0.0, end - b))
     whole = sum(sum(v) for v in spent.values())
     if not whole:
-        return tile("Time per step", "/runs", empty(f"No step ran in the last {TREND_DAYS} days."))
+        return tile("Time per step", "/runs", empty(f"No step ran in the last {r.days} days."))
     open_steps = {(x.project, x.process, x.open_step.step) for x in r.runs if not x.ended and x.open_step}
     rows = []
     for (project, process, step), took in spent.items():
@@ -1080,13 +1071,12 @@ def steps_trend(r: Reads) -> str:
     project, process, step = max(spent, key=lambda k: sum(spent[k]))
     top = step_name(r, project, process, step)
     fact = f'{e(top or "—")} <span class="note">took the most, {e(str(ui_fmt.share(rows[0][1], whole)))}</span>'
-    few = (f'<p class="note">From {plural(len(r.runs), "run")}: too few to say what is usual.</p>'
-           if len(r.runs) < FEW else "")
+    few = f'<p class="note">From {plural(len(r.runs), "run")}.</p>'  # what the shares rest on, however few
     names = names_note(r, sorted({p for p, _, _ in spent}))
     rest = (f'<p class="note">{plural(len(rows) - r.glance, "more step")} took less</p>' if len(rows) > r.glance
             else "")
     return tile("Time per step", "/runs", str(ui.shares(rows[:r.glance], f"Share of flow time per step, the last "
-                                                        f"{TREND_DAYS} days")) + rest + names + few, fact=fact)
+                                                        f"{r.days} days")) + rest + names + few, fact=fact)
 
 
 # ---- the windows --------------------------------------------------------------------------------------------------
@@ -1195,6 +1185,6 @@ def answered_today(answered: list[dict[str, Any]], settings: EngineSettings) -> 
     return sum(1 for a in answered if datetime.fromisoformat(a["time"]) >= midnight)
 
 
-def since_trend() -> datetime:
-    """Where the run log is read from: the trend window (the last 24 h and the 24 h before are inside it)."""
-    return datetime.now(timezone.utc) - timedelta(days=TREND_DAYS)
+def since_trend(days: int) -> datetime:
+    """Where the run log is read from: the window (`Reads.days`; the last 24 h and the 24 h before are inside it)."""
+    return datetime.now(timezone.utc) - timedelta(days=days)

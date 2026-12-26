@@ -8,8 +8,9 @@ render this; neither reads jobs directly.
   jobs became ready (sfactory/ci/graph.py), named after what they hold.
 - **A check** is one job, or one job run across a matrix: `Engine (linux)` and `Engine (macos)` are the check `Engine`
   with two variants.
-- **Usual** is the median of the same check (and the whole run) in earlier passing runs of the same workflow on the
-  default branch (sfactory/ui/fmt.py `usual`); without three of them there is none.
+- **Usual** is the spread of the same check's time (and the whole run's), and of its wait for a runner, in earlier
+  passing runs of the same workflow on the default branch (sfactory/ui/fmt.py `spread`): slow, or a long wait, is
+  outside it. Without four of them there is none, and nothing is marked.
 """
 
 from __future__ import annotations
@@ -24,8 +25,6 @@ from . import graph
 from .model import Job, Pipeline, State
 from .settings import CiSettings
 
-WAIT_SAID = 30.0  # seconds: a wait for a runner this long is said once, in the run's finding
-WAIT_FLAGGED = 60.0  # seconds: a check that waited this long is marked on its own row
 MATRIX = re.compile(r"^(?P<name>.+?) \((?P<variant>[^()]+)\)$")
 
 
@@ -44,7 +43,12 @@ class Check:
     name: str
     proves: str
     variants: list[Variant] = field(default_factory=list)
-    usual: float | None = None
+    usual: fmt.Spread | None = None  # its time in earlier passing runs
+    usual_wait: fmt.Spread | None = None  # its wait for a runner in them
+
+    def waited_long(self, now: float) -> bool:
+        """It waited for a runner longer than it usually strays (nothing to say without a usual)."""
+        return self.usual_wait is not None and self.usual_wait.outside(self.waited(now))
 
     @property
     def state(self) -> State:
@@ -110,7 +114,8 @@ class View:
     stages: list[Stage]
     plumbing: list[Job]
     skipped: list[Check]  # checks that did not run this time (a condition, a path filter): named, not drawn
-    usual: float | None  # the whole run's usual time
+    usual: fmt.Spread | None  # the whole run's time in earlier passing runs
+    usual_wait: fmt.Spread | None = None  # its longest wait for a runner in them
     suites: list[SuiteRun] = field(default_factory=list)  # the declared test suites this run had, sharded
 
     def checks(self) -> list[Check]:
@@ -214,15 +219,23 @@ def _in_run_order(stages: list[Stage]) -> list[Stage]:
 def _usuals(view: View, history: list[Pipeline], settings: CiSettings, plumbing: tuple[str, ...]) -> None:
     earlier = [h for h in history if h.id != view.pipeline.id and h.state is State.PASSED
                and h.workflow == view.pipeline.workflow and (h.created or 0) < (view.pipeline.created or 0)]
-    view.usual = fmt.usual([t for h in earlier if (t := h.took()) is not None])
+    view.usual = fmt.spread([h.took() for h in earlier])
     times: dict[str, list[float]] = {}
+    waits: dict[str, list[float]] = {}
+    longest: list[float] = []
     for h in earlier:
-        for c in _checks([j for j in h.jobs or () if not matches(j.name, plumbing) and j.state is State.PASSED],
-                         settings):
+        checks = _checks([j for j in h.jobs or () if not matches(j.name, plumbing) and j.state is State.PASSED],
+                         settings)
+        for c in checks:  # finished jobs: `now` is never read
             if (t := c.took(0)) is not None:
                 times.setdefault(c.name, []).append(t)
+            if (w := c.waited(0)) is not None:
+                waits.setdefault(c.name, []).append(w)
+        if (most := max((w for c in checks if (w := c.waited(0)) is not None), default=None)) is not None:
+            longest.append(most)
+    view.usual_wait = fmt.spread(longest)
     for c in view.checks():
-        c.usual = fmt.usual(times.get(c.name, []))
+        c.usual, c.usual_wait = fmt.spread(times.get(c.name, [])), fmt.spread(waits.get(c.name, []))
 
 
 def verdict(view: View, gate: str, now: float) -> str:
