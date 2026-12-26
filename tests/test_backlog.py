@@ -950,6 +950,29 @@ class Steps(unittest.TestCase):
         self.assertEqual(refused(jira + '[tracker.map]\napproved = "status:Ready"\n'), "")
         self.assertEqual(refused('[tracker]\nkind = "github"\nrepo = "o/r"\n'), "")
 
+    def test_the_drafting_step_lists_the_images_that_are_there_and_reads_bad_input_as_none(self):
+        here = self.base / "1.png"
+        here.write_bytes(b"\x89PNG\r\n\x1a\n")
+        good = {"name": "shot.png", "path": str(here)}
+        for kept, listed in ((json.dumps([good]), ([("shot.png", str(here))], [])),
+                             ("", ([], [])), ("not json", ([], [])), ("{}", ([], [])), ('"text"', ([], [])),
+                             ("[1, \"a\", null]", ([], [])),
+                             (json.dumps([{"name": "x"}]), ([], [])),  # no path
+                             (json.dumps([{"path": str(here)}]), ([], [])),  # no name
+                             (json.dumps([good, {"name": "gone.png", "path": str(self.base / "gone.png")}]),
+                              ([("shot.png", str(here))], ["gone.png"])),  # file gone: said, not dropped
+                             (json.dumps([{"name": "n", "path": 7}]), ([], []))):
+            self.assertEqual(steps._images(kept), listed, kept)
+
+    def test_the_cli_sends_each_image_file_with_a_task_from_your_words(self):
+        from sfactory.tasks import cli as tasks_cli
+        cfg = config.load(self.repo)
+        with mock.patch.object(tasks_cli, "_engine", return_value=0) as engine:
+            self.assertEqual(tasks_cli.main(["new", "--ask", "like this", "--image", "a.png", "--image", "b.jpg"], cfg), 0)
+        argv = engine.call_args.args[0]
+        self.assertEqual([argv[i + 1] for i, w in enumerate(argv) if w == "--image"], ["a.png", "b.jpg"])
+        self.assertIn("task.capture", argv)
+
     def test_the_cli_shows_the_board_a_task_and_checks_the_settings(self):
         from sfactory.tasks import cli as tasks_cli
         run = runlog.start(self.project, str(self.repo), "task-apply")

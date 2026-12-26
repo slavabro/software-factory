@@ -20,9 +20,10 @@ from typing import Any
 from dataclasses import dataclass, field
 
 from temporalio.client import Client
+from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import ops
+from engine import attachments, ops
 from engine.activities import flows as flow_acts
 from engine.factory import bindings as factory_bindings
 from engine.factory import delivery as factory_delivery
@@ -38,6 +39,11 @@ from engine.settings import EngineSettings
 
 Who = ops.Who
 ACTIONS_LOG = "act"
+# What Temporal's answer to a start means it refused it (nothing began); every other status (a timeout, no answer, an
+# error inside it) leaves the start's outcome unknown.
+REFUSED = frozenset({RPCStatusCode.ALREADY_EXISTS, RPCStatusCode.INVALID_ARGUMENT, RPCStatusCode.FAILED_PRECONDITION,
+                     RPCStatusCode.PERMISSION_DENIED, RPCStatusCode.UNAUTHENTICATED, RPCStatusCode.NOT_FOUND,
+                     RPCStatusCode.RESOURCE_EXHAUSTED, RPCStatusCode.OUT_OF_RANGE, RPCStatusCode.UNIMPLEMENTED})
 
 
 @dataclass(frozen=True)
@@ -195,6 +201,11 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
                 refused = f"{i.label}: one of {', '.join(v for v, _ in i.options) or 'nothing yet'}"
             elif value_in and i.type == "flag" and value_in != "yes":
                 refused = f"{i.label}: ticked (yes) or left out"
+            elif value_in and i.type == attachments.KIND:
+                try:
+                    attachments.read(value_in)
+                except ValueError as e:
+                    refused = f"{i.label}: {e}"
         if not refused and needs_port is not None and needs_port.key in opened:
             port_now = opened[needs_port.key]
             if needs not in port_now.can:
@@ -260,23 +271,46 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
         raise ops.OpError(checked.refused)
     ref = _project(settings, project_id)
     target = factory_targets.BY_KEY[checked.target]
+    given = dict(checked.given)
+    run_key = key or workflow_key(checked)
+    flow_ref = ref.model_copy(update={"process": checked.flow})
+    for i in checked.inputs:  # images are written for the run and the run keeps where, never the bytes
+        if i.type == attachments.KIND and given.get(i.name):
+            given[i.name] = await asyncio.to_thread(attachments.stage, settings, given[i.name],
+                                                    await flow_acts.workflow_of(flow_ref, run_key))
     data = {**(extra or {}), "action": action, "target": target.key, **({target.data: subject} if subject else {}),
-            **{k: v for k, v in checked.given.items() if v}}
+            **{k: v for k, v in given.items() if v}}
+    images = [i.name for i in checked.inputs if i.type == attachments.KIND]
+    start = FlowInput(ref=flow_ref, target=target.key, subject=subject,
+                      who=who, person=person, trigger="manual", data=data, depth=depth)
+
+    async def forget() -> None:  # only a start Temporal refused: the run that holds the key keeps the earlier try's files
+        await asyncio.to_thread(attachments.forget_unheld, settings, given, images)
+
     try:
-        workflow_id = await flow_acts.start_flow(
-            client, FlowInput(ref=ref.model_copy(update={"process": checked.flow}), target=target.key,
-                              subject=subject, who=who, person=person, trigger="manual", data=data,
-                              depth=depth),
-            key or workflow_key(checked), once=bool(key))
-    except RPCError as e:
-        if e.status == RPCStatusCode.ALREADY_EXISTS:
-            raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None
+        workflow_id = await flow_acts.start_flow(client, start, run_key, once=bool(key))
+    except WorkflowAlreadyStartedError:  # a start under a key that starts once: the caller says it (handover)
+        await forget()
         raise
+    except RPCError as e:
+        if e.status in REFUSED:  # Temporal said no: nothing began. Any other (a timeout, no answer) is a doubt: the
+            await forget()  # files stay, and the run log's close (or the upkeep pass) removes them once it shows a run closed
+            if e.status == RPCStatusCode.ALREADY_EXISTS:
+                raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None
+        await asyncio.to_thread(attachments.settle, settings, given, images)
+        raise
+    except BaseException:  # the start is over, however: the upkeep pass may judge the folder from here
+        await asyncio.to_thread(attachments.settle, settings, given, images)
+        raise
+    await asyncio.to_thread(attachments.settle, settings, given, images)
     ops.log_action(settings, who, ACTIONS_LOG, f"{project_id}/{action}" + (f"/{subject}" if subject else ""), None,
-                   {"flow": checked.flow, "workflow": workflow_id, "given": checked.given})
-    if refused := await flow_acts.started(client, workflow_id):
+                   {"flow": checked.flow, "workflow": workflow_id, "given": given})
+    if refused := await flow_acts.started(client, workflow_id):  # the run was rejected: it holds nothing
+        await forget()
         raise ops.OpError(f"{checked.flow} did not start: {refused}")
-    made = await asyncio.to_thread(factory_runlog.of_workflow, workflow_id)
+    # the run this start made, by Temporal's run id: a workflow id reused after an earlier run closed is not that run
+    execution = (await client.get_workflow_handle(workflow_id).describe()).run_id
+    made = await asyncio.to_thread(factory_runlog.started_by, execution)
     return Acted(plan=checked, workflow_id=workflow_id, run=made.id if made else "")
 
 

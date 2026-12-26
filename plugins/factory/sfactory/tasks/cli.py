@@ -42,13 +42,15 @@ def _engine(args: list[str]) -> int:
 
 
 def _act(cfg: Config, action: str, task: str, inputs: dict[str, str], flow: str = "", preview: bool = False,
-         as_json: bool = False) -> int:
+         as_json: bool = False, images: list[str] | None = None) -> int:
     argv = ["plan" if preview else "act", "--project", cfg.project, "--action", action]
     argv += ["--task", task] if task else []
     argv += ["--flow", flow] if flow else []
     for name, value in inputs.items():
         if value:
             argv += ["--input", f"{name}={value}"]
+    for image in images or []:
+        argv += ["--image", image]
     return _engine(argv + (["--json"] if as_json else []))
 
 
@@ -175,6 +177,8 @@ def parser() -> argparse.ArgumentParser:
     words = nw.add_mutually_exclusive_group(required=True)
     words.add_argument("--title", default="")
     words.add_argument("--ask", default="", help="in your own words: an agent drafts the task, you approve it")
+    nw.add_argument("--image", action="append", default=[], metavar="FILE",
+                    help="with --ask: an image the drafting agent reads (PNG, JPEG, GIF, WebP); kept only while the draft is open")
     for name in ("kind", "bucket", "priority", "size"):
         nw.add_argument(f"--{name}", default="")
     nw.add_argument("--parent", default="", help="the key of the task this is a part of")
@@ -300,7 +304,8 @@ def main(argv: list[str], cfg: Config) -> int:
     if a.cmd == "sync":
         return _engine(["sync", "--project", cfg.project, *(["--full"] if a.full else [])])
     if a.cmd == "new" and a.ask:
-        return _act(cfg, "task.capture", "", {"ask": a.ask}, preview=a.preview, as_json=a.json)
+        return _act(cfg, "task.capture", "", {"ask": a.ask}, preview=a.preview, as_json=a.json,
+                    images=a.image)
     if a.cmd == "new":
         body = a.body_file.read_text() if a.body_file else ""
         return _act(cfg, "task.create", "", {"title": a.title, "kind": a.kind, "bucket": a.bucket,

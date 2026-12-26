@@ -72,17 +72,18 @@ from engine.support import service as support_service
 
 T = TypeVar("T")
 
-# The most a request's body may hold: the largest a provider's webhook sends, the one body that comes before anything
-# says who sent it (a Desk form or the API's JSON is far smaller).
-BODY_LIMIT = max(p.payload_bytes for p in hooks.PROVIDERS.values())
+BODY_LIMIT = hooks.BODY_LIMIT  # the most a request's body may hold
 # Kept files served as they are (in a sandbox); every other kept file shows as text.
 KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **keptpage.PICTURES, ".pdf": "application/pdf"}
 # The sign-in holds while desk.token stays the same (a changed token refuses it): kept as long as a browser keeps any.
 # source: draft-ietf-httpbis-rfc6265bis, "The Max-Age Attribute": a user agent caps Max-Age at 400 days
 COOKIE_MAX_AGE = 400 * 24 * 3600
 MARKER = "X-Factory-Desk"
+CSP = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+# The new-task page alone shows what a person picks before it is sent (a thumbnail from the file, a blob: URL).
+CSP_PICKED_IMAGES = CSP.replace("default-src 'self';", "default-src 'self'; img-src 'self' blob:;")
 HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "Content-Security-Policy": CSP,
     "X-Content-Type-Options": "nosniff",
     # same-origin, not no-referrer: under no-referrer a browser sends `Origin: null` even on a same-origin form POST
     # (Fetch, "serialize a request origin"), and the Origin check would refuse every change. same-origin still sends
@@ -1070,7 +1071,8 @@ class Desk:
                 made = actions.plan(settings, project_id, "task.create", given={
                     k[3:]: v for k, v in args.items() if k.startswith("in.")})
                 words = actions.plan(settings, project_id, "task.capture")
-                return Response(200, backlog_pages.new_task_page(settings, made, form, words))
+                return Response(200, backlog_pages.new_task_page(settings, made, form, words),
+                                headers={"Content-Security-Policy": CSP_PICKED_IMAGES})
             if path == "/backlog":
                 filters = factory_board.Filters.parse(backlog_pages.board_query(args))
                 runs = factory_board.runs_of(project_id, filters.days, [args["task"]] if args.get("task") else [])

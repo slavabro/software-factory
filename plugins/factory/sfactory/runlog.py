@@ -511,6 +511,17 @@ def latest_subjects(project: str, processes: Sequence[str], target: str, before:
     return [(subject, started) for subject, started in reversed(rows)]
 
 
+def holding(text: str) -> list[Run]:
+    """The runs whose data holds `text` (a path an action's attachments were written to), by instr over the data
+    column; the one question the attachments' sweep asks of the log."""
+    stored = json.dumps(text)[1:-1]  # as the column holds it: JSON-escaped
+    con = connect()
+    try:
+        return _loads(con, con.execute(f"SELECT {RUN_COLUMNS} FROM runs WHERE instr(data, ?) > 0", (stored,)).fetchall())
+    finally:
+        con.close()
+
+
 def get(run_id: str) -> Run | None:
     con = connect()
     try:

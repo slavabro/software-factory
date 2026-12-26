@@ -22,7 +22,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment
 
 from engine import attributes
-from engine import actions, api, ops, tokens
+from engine import actions, api, attachments, ops, tokens
 from engine.activities import flows as flow_acts
 from engine.factory import config as factory_config, deploy_records, install, runlog, sdlc, stores
 from engine.models import EmitInput, FlowInput, FlowRef, FlowStepInput
@@ -289,6 +289,121 @@ class WaitersAreTold(Base):
         engine = Engine()
         asyncio.run(ops.stop_run(engine, settings, one.id, who="desk"))  # type: ignore[arg-type]
         self.assertEqual((engine.terminated, engine.signalled), (["wf-0"], [("wf-2", "place_free")]))
+
+
+class ImagesLiveAsLongAsTheirRun(Base):
+    """The images added to an action are kept for the run and no longer: every end of the run removes them, the upkeep
+    pass removes a closed run's that are left, and a start whose outcome is unknown keeps them (engine/attachments.py)."""
+
+    PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
+
+    def staged(self, settings: EngineSettings, workflow: str = "flow/x/start-1",
+               pending: bool = False) -> tuple[Path, str]:
+        """A folder of staged images (for the start of `workflow`; its start over unless `pending`), and what a run's
+        data keeps of it."""
+        kept = attachments.stage(settings, attachments.encode([("shot.png", "image/png", self.PNG)]), workflow)
+        if not pending:
+            attachments.settle(settings, {"images": kept}, ["images"])
+        [image] = attachments.listed(kept)
+        return Path(str(image["path"])).parent, kept
+
+    def held_run(self, settings: EngineSettings, kept: str) -> runlog.Run:
+        subject = f"T-{len(runlog.runs(PROJECT)) + 1}"  # one run at a time on a task
+        return runlog.start(PROJECT, settings.repos[0], "restart", target="task", subject=subject, executor="engine",
+                            data={"images": kept})
+
+    def test_a_run_that_failed_or_was_stopped_loses_its_images_like_one_that_ended_well(self):
+        settings = self.settings()
+        acts = flow_acts.FlowActivities(Engine(), settings)  # type: ignore[arg-type]
+        ref = FlowRef(repo=settings.repos[0], project_id=PROJECT, process="restart")
+        for how in ("failed by the engine", "stopped", "ok"):
+            folder, kept = self.staged(settings)
+            run = self.held_run(settings, kept)
+            runlog.begin(run.id, "restart")
+            with mock.patch("sfactory.reports.fill.refresh"):
+                if how == "stopped":
+                    asyncio.run(ops.stop_run(Engine(), settings, run.id, who="desk"))  # type: ignore[arg-type]
+                elif how == "ok":
+                    runlog.finish(run.id, "ok")
+                    asyncio.run(ActivityEnvironment().run(acts.after_end, FlowStepInput(ref=ref, run_id=run.id)))
+                else:
+                    asyncio.run(ActivityEnvironment().run(acts.flow_close, FlowStepInput(ref=ref, run_id=run.id,
+                                                                                        problem="gone")))
+            self.assertEqual(runlog.get(run.id).result, {"failed by the engine": "failed"}.get(how, how))  # type: ignore[union-attr]
+            self.assertFalse(folder.exists(), how)
+
+    def test_the_upkeep_pass_removes_the_folder_of_a_run_the_log_shows_closed_and_no_other(self):
+        settings = self.settings()
+        closed_folder, closed_kept = self.staged(settings)
+        open_folder, open_kept = self.staged(settings)
+        unknown_folder, _ = self.staged(settings)  # a start whose outcome is unknown: no run holds it yet
+        closed = self.held_run(settings, closed_kept)
+        self.held_run(settings, open_kept)
+        runlog.finish(closed.id, "failed")
+        asked = []
+
+        def may_begin(workflow: str, staged: float) -> bool:
+            asked.append(workflow)
+            return True  # Temporal has an open run of this start that began after the files were staged
+
+        self.assertEqual(attachments.sweep(settings, may_begin), [closed_folder.name])
+        self.assertEqual((closed_folder.exists(), open_folder.exists(), unknown_folder.exists()), (False, True, True))
+        self.assertEqual(asked, ["flow/x/start-1"])  # only the folder no run holds was asked about
+        self.assertEqual(attachments.sweep(settings, may_begin), [])
+        self.assertEqual(attachments.sweep(EngineSettings(repos=(), time_zone="UTC", state=self.base / "none"),
+                                           may_begin), [])
+
+    def test_a_start_that_never_made_a_run_loses_its_folder_and_one_that_may_still_begin_keeps_it(self):
+        settings = self.settings()
+        never, _ = self.staged(settings, "flow/x/never")
+        began, _ = self.staged(settings, "flow/x/began")
+        unmarked, _ = self.staged(settings)
+        (unmarked / attachments.START).unlink()  # a folder with no mark: nothing says its start may begin
+        self.assertEqual(attachments.sweep(settings, lambda workflow, staged: workflow == "flow/x/began"),
+                         sorted([never.name, unmarked.name]))
+        self.assertEqual((never.exists(), began.exists(), unmarked.exists()), (False, True, False))
+
+    def test_a_start_still_being_made_keeps_its_folder_whatever_temporal_says_until_it_is_settled(self):
+        settings = self.settings()
+        folder, kept = self.staged(settings, "flow/x/starting", pending=True)  # staged; start_flow not answered yet
+        asked = []
+
+        def never_made(workflow: str, staged: float) -> bool:
+            asked.append(workflow)
+            return False  # Temporal: no such workflow (not made yet looks the same as never made)
+
+        self.assertEqual(attachments.sweep(settings, never_made), [])
+        self.assertEqual((folder.exists(), asked), (True, []))
+        attachments.settle(settings, {"images": kept}, ["images"])  # the start's call ended
+        self.assertEqual(attachments.sweep(settings, never_made), [folder.name])
+        gone, _ = self.staged(settings, "flow/x/crashed", pending=True)  # its process died before settling
+        mark = json.loads((gone / attachments.START).read_text())
+        mark["pending"] = 2 ** 22 + 12345  # a pid no process holds
+        (gone / attachments.START).write_text(json.dumps(mark))
+        with mock.patch("os.kill", side_effect=ProcessLookupError):
+            self.assertEqual(attachments.sweep(settings, never_made), [gone.name])
+
+    def test_a_run_is_found_by_its_temporal_run_id_not_by_a_workflow_id_a_later_run_reused(self):
+        settings = self.settings()
+        first = runlog.start(PROJECT, settings.repos[0], "restart", target="task", subject="T-1", executor="engine",
+                             workflow="flow/x/task-T-1", execution="exec-1")
+        runlog.finish(first.id, "ok")
+        second = runlog.start(PROJECT, settings.repos[0], "restart", target="task", subject="T-1", executor="engine",
+                              workflow="flow/x/task-T-1", execution="exec-2")
+        self.assertEqual(runlog.started_by("exec-1").id, first.id)
+        self.assertEqual(runlog.started_by("exec-2").id, second.id)
+        self.assertIsNone(runlog.started_by("exec-3"))  # a start whose run is not recorded yet is not the earlier one
+
+    def test_the_run_log_is_asked_by_the_path_a_run_holds_and_a_refused_start_spares_what_a_run_holds(self):
+        settings = self.settings()
+        mine, mine_kept = self.staged(settings)
+        theirs, theirs_kept = self.staged(settings)
+        run = self.held_run(settings, theirs_kept)
+        self.assertEqual([r.id for r in runlog.holding(str(theirs) + "/")], [run.id])
+        self.assertEqual(runlog.holding(str(mine) + "/"), [])
+        attachments.forget_unheld(settings, {"images": mine_kept}, ["images"])
+        attachments.forget_unheld(settings, {"images": theirs_kept}, ["images"])
+        self.assertEqual((mine.exists(), theirs.exists()), (False, True))
 
 
 class ARunNeedsWhatItsBlocksNeed(Base):

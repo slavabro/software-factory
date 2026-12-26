@@ -16,7 +16,7 @@ from temporalio.client import Client
 
 from factory_runtime import fanout
 from factory_runtime.temporal import get_client
-from engine import actions, api, discuss, ops, registry, settings as settings_mod, tokens
+from engine import actions, api, attachments, discuss, ops, registry, settings as settings_mod, tokens
 from engine.desk import server as desk
 from engine.factory import flow as factory_flow, hostos as install_hostos, install, runlog, status, targets, ui_fmt
 from engine.readings import Readings
@@ -418,6 +418,8 @@ async def cmd_task(client: Client, settings: EngineSettings, a: argparse.Namespa
         fields |= {"act": a.action, "flow": a.flow} | (
             {targets.BY_KEY[target].data: subject} if subject else {})
         fields |= {f"in.{k}": v for k, v in _pairs(a.input).items()}
+        if a.image:
+            fields["in.images"] = attachments.from_files(a.image)
         entry = api.ACTIONS["act"]
         if (a.command == "task" and a.task_action == "plan") or a.preview:
             p = await asyncio.to_thread(api.perform, entry, ctx, fields, True)
@@ -601,6 +603,8 @@ def parser() -> argparse.ArgumentParser:
             _subject_options(t)
         t.add_argument("--flow", default="", help="run this flow instead of the one bound to the action")
         t.add_argument("--input", action="append", default=[], metavar="NAME=VALUE")
+        t.add_argument("--image", action="append", default=[], metavar="FILE",
+                       help="an image sent with the action, for the input it takes images in (kept only while its run lasts)")
         t.add_argument("--preview", action="store_true", help=argparse.SUPPRESS if task_only else None)
         t.add_argument("--json", action="store_true")
     sy = ts.add_parser("sync", help="the project's feed reads its tracker now")

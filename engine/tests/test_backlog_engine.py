@@ -8,6 +8,7 @@ settings, all from the same service."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import datetime as dt
@@ -19,6 +20,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 from functools import partial
@@ -26,14 +28,18 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import urlencode
 
-from temporalio.client import Client
+from types import SimpleNamespace
+
+from temporalio.client import Client, WorkflowExecutionStatus
+from temporalio.service import RPCError, RPCStatusCode
+from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import attributes
-from engine import feeds, actions, api, backlog, ops, schedules, tokens
+from engine import attachments, feeds, actions, api, backlog, ops, schedules, tokens
 from engine import reports as engine_reports
-from engine.activities import flows as flow_acts
+from engine.activities import flows as flow_acts, upkeep
 from engine.cli import COMMANDS, parser
 from engine.factory import report_model, report_page, runlog
 from engine.factory import bindings as factory_bindings
@@ -375,7 +381,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.sign_in()
             page = self.get(f"/backlog/new?project={PROJECT}")[2]
             fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page))
-            page = await self.posted(**{k: html.unescape(v) for k, v in fields.items() if k not in ("form", "open")},  # `open`: the draft form's
+            page = await self.posted(**{k: html.unescape(v) for k, v in fields.items() if k not in ("form", "open", "in.images")},  # the draft form's, not this one's
                                      **{"in.title": "One press"})
             self.assertIn("runs now. The board shows it as it moves.", page)
             [task] = tasks_store.TaskStore().tasks(PROJECT)
@@ -383,6 +389,106 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual(status, 200, page)
             self.assertIn('class="drawer is-open', page)
             self.assertIn("One press", page)
+
+    async def test_an_image_added_to_a_task_from_your_words_reaches_the_draft_and_is_forgotten_when_the_run_ends(self):
+        shot = b"\x89PNG\r\n\x1a\n" + b"pixels"
+        async with self.worker:
+            await self.current()
+            await self.tracker_has_the_plan()
+            self.serve(self, self.settings)
+            self.sign_in()
+            _, heads, page = self.get(f"/backlog/new?project={PROJECT}")  # the served screen: the "+", the drop target, the list
+            self.assertIn("img-src 'self' blob:", heads["content-security-policy"])  # this page alone shows a picked file
+            self.assertNotIn("blob:", self.get(f"/backlog?project={PROJECT}")[1]["content-security-policy"])
+            for part in ('data-images', 'aria-label="Add an image"', 'class="images-list"', 'name="in.images"'):
+                self.assertIn(part, page)
+            self.assertEqual(self.get(f"/backlog/new?project={PROJECT}")[2].count("data-images"), page.count("data-images"))
+            hidden = {k: html.unescape(v) for k, v in  # the words form is the first of the two
+                      re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">',
+                                 page.split("Or fill the fields yourself")[0]) if k != "form"}
+            sent = {k: v for k, v in hidden.items() if k in ("project", "act", "flow", "back", "confirmed")}
+            before = {r.id for r in runlog.runs(PROJECT)}
+            status, headers, body = await asyncio.to_thread(partial(
+                self.post, "act", **sent | {"in.ask": "match this screenshot",
+                                           "in.images": attachments.encode([("shot.png", "image/png", shot)])}))
+            self.assertEqual(status, 303, body)
+            [run] = [r for r in runlog.runs(PROJECT) if r.id not in before]
+            waiting = await self.result(run.workflow)
+            self.assertEqual(waiting["state"], "waiting", waiting)
+            [image] = attachments.listed(runlog.get(run.id).data["images"])
+            self.assertEqual((image["name"], image["size"]), ("shot.png", len(shot)))
+            self.assertNotIn(base64.b64encode(shot).decode(), json.dumps(runlog.get(run.id).data))  # no bytes kept in it
+            self.assertEqual(Path(str(image["path"])).read_bytes(), shot)  # the draft step can open the file
+            logged = (self.settings.state / "actions.log").read_text() if (self.settings.state / "actions.log").exists() else ""
+            self.assertNotIn(base64.b64encode(shot).decode(), logged)
+            # the API and the CLI take the same input through the one action
+            refused = actions.plan(self.settings, PROJECT, "task.capture",
+                                   given={"ask": "x", "images": attachments.encode([("a.png", "image/jpeg", shot)])})
+            self.assertIn("it is not image/jpeg", refused.refused)
+            with self.assertRaises(api.Refused):
+                api.perform(api.ACTIONS["act"], api.Ctx(self.settings, "api", lambda op: None),
+                            {"project": PROJECT, "act": "task.capture", "in.ask": "x", "in.images": "nope"})
+            self.assertEqual(parser().parse_args(["task", "act", "--project", PROJECT, "--action", "task.capture",
+                                                  "--image", "a.png"]).image, ["a.png"])
+            # rejecting the draft ends the run, and the image goes with it
+            ended = await ops.answer_flow(self.client, self.settings, run.id, "approve", "rejected")
+            await self.result(ended)
+            self.assertFalse(Path(str(image["path"])).exists())
+
+    async def test_a_start_that_made_no_run_drops_the_images_it_staged_and_one_that_did_keeps_them(self):
+        shot = b"\x89PNG\r\n\x1a\n" + b"pixels"
+        given = {"ask": "match this", "images": attachments.encode([("shot.png", "image/png", shot)])}
+        folders = lambda: sorted(p for p in (self.settings.state / "attachments").glob("*"))  # noqa: E731
+        async with self.worker:
+            await self.current()
+            await self.tracker_has_the_plan()
+            first = await actions.act(self.client, self.settings, PROJECT, "task.capture", given=given, key="once")
+            await self.result(first.workflow_id)
+            [kept] = folders()  # the run that began keeps its image
+            with self.assertRaises(WorkflowAlreadyStartedError):  # the same key again: Temporal refuses it, and no run is made
+                await actions.act(self.client, self.settings, PROJECT, "task.capture", given=given, key="once")
+            self.assertEqual(folders(), [kept])  # only the refused start's folder went
+
+    async def test_a_start_keeps_its_images_unless_temporal_refused_it_and_no_run_holds_them(self):
+        shot = b"\x89PNG\r\n\x1a\n" + b"pixels"
+        given = {"ask": "match this", "images": attachments.encode([("shot.png", "image/png", shot)])}
+        folders = lambda: sorted((self.settings.state / "attachments").glob("*"))  # noqa: E731
+        async with self.worker:
+            await self.current()
+            await self.tracker_has_the_plan()
+            for doubt in (RPCError("timed out", RPCStatusCode.DEADLINE_EXCEEDED, b""),
+                          RPCError("no answer", RPCStatusCode.UNAVAILABLE, b""),
+                          RPCError("broke", RPCStatusCode.INTERNAL, b""), asyncio.TimeoutError(), RuntimeError("gone")):
+                with mock.patch.object(flow_acts, "start_flow", side_effect=doubt):
+                    with self.assertRaises(type(doubt)):
+                        await actions.act(self.client, self.settings, PROJECT, "task.capture", given=given)
+            self.assertEqual(len(folders()), 5)  # each start whose outcome is unknown kept its files
+            for status in (RPCStatusCode.ALREADY_EXISTS, RPCStatusCode.INVALID_ARGUMENT):
+                with mock.patch.object(flow_acts, "start_flow", side_effect=RPCError("no", status, b"")):
+                    with self.assertRaises((RPCError, ops.OpError)):
+                        await actions.act(self.client, self.settings, PROJECT, "task.capture", given=given)
+            self.assertEqual(len(folders()), 5)  # a start Temporal refused took only its own back
+
+    async def test_the_upkeep_pass_asks_temporal_whether_a_start_may_still_make_a_run(self):
+        async with self.worker:
+            await self.current()
+            await self.tracker_has_the_plan()
+            made = await actions.act(self.client, self.settings, PROJECT, "task.capture", given={"ask": "waits at approve"})
+            await self.result(made.workflow_id)  # the run has ended its workflow (it waits for an answer as a record)
+            ended = await upkeep.may_begin(self.client, made.workflow_id, 0.0)
+            unknown = await upkeep.may_begin(self.client, "flow/none/never-made", 0.0)
+            unmarked = await upkeep.may_begin(self.client, "", 0.0)
+        self.assertEqual((ended, unknown, unmarked), (False, False, False), "ended; never made; no id")
+
+        class Open:  # an open execution that began at 1000
+            def get_workflow_handle(self, workflow):
+                async def describe():
+                    return SimpleNamespace(status=WorkflowExecutionStatus.RUNNING,
+                                           start_time=dt.datetime.fromtimestamp(1000, dt.timezone.utc))
+                return SimpleNamespace(describe=describe)
+
+        self.assertTrue(await upkeep.may_begin(Open(), "flow/x/y", 900.0))  # begun after the files were staged
+        self.assertFalse(await upkeep.may_begin(Open(), "flow/x/y", 1100.0))  # an earlier run of a reused id
 
     async def test_a_task_from_your_words_is_drafted_redrafted_on_your_note_and_made_when_you_approve(self):
         async with self.worker:
@@ -399,7 +505,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             [started] = runlog.open_runs()
             self.assertEqual((first.run, first.destination),
                              (started.id, {"kind": "run", "project": PROJECT, "flow": first.plan.flow, "run": started.id}))
-            with mock.patch.object(actions.factory_runlog, "of_workflow", return_value=None):  # not recorded yet
+            with mock.patch.object(actions.factory_runlog, "started_by", return_value=None):  # not recorded yet
                 unrecorded = await actions.act(self.client, self.settings, PROJECT, "task.capture",
                                                given={"ask": "not on record yet"})
             self.assertEqual((unrecorded.run, unrecorded.destination), ("", None))

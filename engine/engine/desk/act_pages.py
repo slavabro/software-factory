@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlencode
 
+from engine import attachments, hooks
 from engine.actions import Plan
 from engine.desk.pages import alert, e, flow_url, hidden, layout, link, mark, place_of, project_label
 from engine.factory import targets as factory_targets, ui_form
@@ -18,6 +19,8 @@ def input_html(i: Any, value: str) -> str:
     """One input of an action as a form field (`in.<name>`), holding `value`; a flag is a tick box, ticked by "yes"."""
     fid, label = f"in-{i.name}", i.label if i.required else f"{i.label} (optional)"
     req = " required" if i.required else ""
+    if i.type == attachments.KIND:
+        return images_html(i, label)
     if i.type == "flag":
         control = (f'<input type="checkbox" id="{e(fid)}" name="in.{e(i.name)}" value="yes"'
                    f'{" checked" if value == "yes" else ""}>')
@@ -30,6 +33,19 @@ def input_html(i: Any, value: str) -> str:
     else:
         control = f'<input type="text" id="{e(fid)}" name="in.{e(i.name)}" value="{e(value)}"{req}>'
     return str(ui_form.field(label, control, help=i.help, wide=i.type != "choice", for_id=fid))
+
+
+def images_html(i: Any, label: str) -> str:
+    """An `images` input: a small "+" and a row of what was added (name, thumbnail, remove), the value in one hidden
+    field; desk.js fills it. A page without script shows nothing of it. Dropping a file on the form's box adds it too."""
+    types = ",".join(sorted(attachments.SIGNATURES))
+    return (f'<div class="setting wide images-field" data-images data-limit="{hooks.BODY_LIMIT}" data-types="{e(types)}">'
+            f'<div>{e(label)}</div><input type="hidden" name="in.{e(i.name)}" value="">'
+            '<p class="images-bar"><button type="button" class="images-add" aria-label="Add an image">+</button> '
+            f'<span class="help">{e(i.help)} Choose a file with + or drop it on the box above.</span></p>'
+            '<input type="file" class="images-pick" accept="' + e(types) + '" multiple hidden>'
+            '<p class="note" role="status" aria-live="polite" data-images-say></p>'
+            '<ul class="images-list"></ul></div>')
 
 
 def plan_words(p: Plan) -> str:
