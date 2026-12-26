@@ -1,6 +1,6 @@
 # #727: The project's upgrade flow is an old copy that cannot start
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -63,8 +63,8 @@ No new test file: a one-line config reference; the existing `sdlc check` is the 
 
 ## Implementation Checklist
 
-1. Modify `.factory/processes/upgrade.json` to the reference shown above.
-2. Run `sdlc check` and `sdlc show upgrade` and fix what they report.
+- [x] 1. Modify `.factory/processes/upgrade.json` to the reference shown above.
+- [x] 2. Run `sdlc check` and `sdlc show upgrade` and fix what they report.
 
 ## Acceptance Criteria
 
