@@ -10,11 +10,12 @@ import logging
 import signal
 from datetime import timedelta
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any, Callable
 
 from temporalio.client import Client
 from temporalio.common import VersioningBehavior, WorkerDeploymentVersion
-from temporalio.worker import Worker, WorkerDeploymentConfig
+from temporalio.worker import Interceptor, Worker, WorkerDeploymentConfig
 
 from factory_runtime.temporal import build_workflow_runner, get_client
 from engine import settings as settings_mod
@@ -43,8 +44,10 @@ def make_worker(
     versioned: bool = True,
     build: str | None = None,
     activities: list[Callable[..., Any]] | None = None,
+    interceptors: Sequence[Interceptor] = (),
 ) -> Worker:
-    """The engine's worker; `activities` replaces the real ones (tests register stand-ins under the same names)."""
+    """The engine's worker; `activities` replaces the real ones (tests register stand-ins under the same names);
+    `interceptors` come after the engine's own (a test's ear on its activities: tests/worker_fixture.py)."""
     deployment = None
     if versioned:
         deployment = WorkerDeploymentConfig(
@@ -65,7 +68,8 @@ def make_worker(
         # every activity: the one liveness bound and no time of its own, beaten for while it runs (factory_runtime/temporal/liveness.py)
         interceptors=[Liveness.of(settings),
                       # the machine is held while a run has work in flight (engine/awake.py)
-                      Awake(still_open(client), sleeps.Record(settings.state), at_once=settings.at_once.temporal)],
+                      Awake(still_open(client), sleeps.Record(settings.state), at_once=settings.at_once.temporal),
+                      *interceptors],
         # On stop: stop_grace for activities to finish, then they are cancelled and each stops what it started (up to
         # stop_grace again); the service manager allows both (sfactory/engine.py stop_allowance).
         graceful_shutdown_timeout=timedelta(seconds=settings.stop_grace),
