@@ -52,7 +52,7 @@ CODE = [FACTORY / "sfactory", ROOT / "engine" / "engine", ROOT / "runtime" / "fa
 ALLOWLIST = Path(__file__).with_name("values_allowlist")  # one file per area
 # Areas whose numbers are all gone, by file and name: neither comes back (the allowlist only shrinks)
 CLOSED = {"caps-and-views": "Caps, sizes and what a view shows", "test-support": "Test support and sample data",
-          "slow-and-usual": "Slow and usual"}
+          "slow-and-usual": "Slow and usual", "schedules": "Flow schedules"}
 # Code whose numbers decide nothing the system does, each with why: not scanned
 ILLUSTRATION = {
     "engine/engine/desk/samples.py": "the sample data a page is opened with to look at it (desk/preview.py) or test it: "
@@ -337,13 +337,14 @@ def _numbers(value: object, path: str) -> list[str]:
 
 def scan_flow(rel: str, flow: dict) -> list[str]:
     """Every number a shipped flow gives a step or its limits, every number in a command it runs, and every schedule
-    it starts on (a time chosen for it, like a wait): JSON holds no reason, so a chosen value there is the block's or a
-    setting's, with its reason."""
+    it starts on (a time chosen for it, like a wait), unless the trigger says why only a person can choose it (its
+    `chosen`, sdlc.CHOSEN: a project changes it as the flow's setting `schedule.<n>`). JSON holds no comment, so any
+    other chosen value there is the block's or a setting's, with its reason."""
     found = [f"{rel} | - | {f}" for f in _numbers({k: v for k, v in flow.items()
                                                    if k not in ("steps", "patch", "triggers")}, "")
              if not f.startswith(("schema", "version"))]
     found += [f"{rel} | trigger | schedule={t['schedule']}" for t in flow.get("triggers", [])
-              if isinstance(t, dict) and "schedule" in t]
+              if isinstance(t, dict) and "schedule" in t and not str(t.get("chosen") or "").strip()]
     for step in flow.get("steps", []) + [{"id": f"patch {k}", **v} for k, v in
                                          flow.get("patch", {}).get("set", {}).items()]:
         sid = step.get("id", "-")
@@ -528,6 +529,8 @@ class Recognises(unittest.TestCase):
                 "steps": []}
         self.assertEqual([f.split(" | ", 1)[1] for f in scan_flow("f.json", flow)],
                          ["trigger | schedule=*/30 * * * *"])
+        flow["triggers"][2]["chosen"] = "no event reports what it looks for"
+        self.assertEqual(scan_flow("f.json", flow), [])  # its reason beside it: a person's choice, said
 
 
 if __name__ == "__main__":

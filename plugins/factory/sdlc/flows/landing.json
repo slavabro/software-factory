@@ -9,7 +9,7 @@
     {"event": "lane.queued"},
     {"event": "rollout.failed"},
     {"event": "rollout.succeeded"},
-    {"schedule": "0 * * * *"}
+    {"schedule": "0 * * * *", "chosen": "the net under lane.queued and rollout.succeeded/failed, and landing's on/off switch: a pull request labelled by hand, or main fixed outside the lane, sends no event; how long such a change may wait is a person's call"}
   ],
   "steps": [
     {"id": "look", "block": "factory:lane-look", "stage": "Land", "description": "Look for anything to land or record",

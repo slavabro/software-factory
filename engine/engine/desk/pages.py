@@ -2209,7 +2209,9 @@ def flow_settings_html(view: ops.FlowView, scheduled: list[ops.FlowSchedule], se
         facts_.append(f"cost cap ${float(view.limits['budget_usd']):g}")
     facts_.append("engine or session" if view.engine and view.session else "engine only" if view.engine
                   else "session only")
-    body = (schedule_words(scheduled, settings, form) + settings_form(view, None, form)
+    reasons = "".join(f'<p class="note">{e(cron_words(str(t["schedule"])))}: why a person chooses it: {e(t["chosen"])}</p>'
+                      for t in view.triggers if "schedule" in t and t.get("chosen"))  # sdlc.CHOSEN
+    body = (reasons + schedule_words(scheduled, settings, form) + settings_form(view, None, form)
             + more_settings(view, None, form))
     return details("Flow settings", body, e(" · ".join(facts_)))
 

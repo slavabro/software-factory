@@ -8,7 +8,8 @@
   ],
   "triggers": [
     {
-      "schedule": "0 7 * * 1"
+      "schedule": "0 7 * * 1",
+      "chosen": "a cadence: no event asks for an efficiency pass over the week's sessions, so when one runs is a person's call"
     },
     {
       "manual": true
