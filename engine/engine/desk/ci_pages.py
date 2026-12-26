@@ -33,7 +33,7 @@ Snapshot: TypeAlias = Any
 Stuck: TypeAlias = Any
 View: TypeAlias = Any
 STATE_KEY = ci_words.STATE_KEY
-PIPELINES_INFO = ("Every run still going, and the last day's, across projects, newest first: each one going or failed "
+PIPELINES_INFO = ("Every run still going, and the finished ones of each project's [ci] listed_hours, across projects, newest first: each one going or failed "
                   "is shown, a few of the others, and the rest fold below. Each row is one workflow run on one "
                   "commit; the shapes are its "
                   "stages left to right, ◆ the gate merge and deploy wait for. Plumbing (the router, a retry) is left "
@@ -290,6 +290,9 @@ def settings_section(snap: Snapshot, name: str, form: str) -> str:
                                                       "it live")
              + text("fail_over_minutes", "Fail over after (minutes)", "how long the target in use may be down")
              + text("stall_minutes", "Stuck after (minutes)", "a job queued this long with nothing to take it")
+             + text("refused_retry_minutes", "Try a refused target again after (minutes)",
+                    "GitHub says nothing when a spending limit is raised; a run there or setting the order tries it now")
+             + text("listed_hours", "Finished runs listed (hours)", "how far back finished runs are listed")
              + text("gate", "Gate", "the job merge and deploy wait for"))
     targets = "".join(text(k, f"Target {k.split('.')[1]}: {k.split('.')[2]}",
                            "its runners' label" if k.endswith(".label") else "runs-on label(s), comma-separated")

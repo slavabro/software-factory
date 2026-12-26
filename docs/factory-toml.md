@@ -219,6 +219,9 @@ order = ["pool", "hosted"]    # targets in order of preference: CI runs on the f
 gate = "CI OK"                # the job merge and deploy wait for (drawn as the gate)
 fail_over_minutes = 10        # how long the target in use may be down before CI moves to the next
 stall_minutes = 10            # a job queued this long, with nothing to take it, is stuck
+refused_retry_minutes = 180   # a target refused on billing is tried again after this long (or when a run there
+                              # starts, or you set the order): GitHub says nothing when a limit is raised
+listed_hours = 24             # finished runs this recent are listed; every run still going always is
 
 [ci.targets.pool]             # one table per target; the name is yours (lowercase letters, digits, dashes)
 kind = "pool"                 # runners on your own machines, found by their label

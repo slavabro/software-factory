@@ -6,6 +6,8 @@
     gate = "CI OK"                  # the job merge and deploy wait for (shown as the gate)
     fail_over_minutes = 10          # how long the target in use may be down before CI moves to the next
     stall_minutes = 10              # a job queued this long is stuck when nothing can take it
+    refused_retry_minutes = 180     # a target the CI system refused (billing) is tried again after this long
+    listed_hours = 24               # finished runs this recent are listed (every run still going always is)
 
     [ci.targets.pool]
     kind = "pool"                   # runners on the project's machines, found by their label
@@ -48,7 +50,7 @@ from .suites import ADAPTERS, Suite
 
 PROVIDER = "github-actions"
 HOSTED_LIGHT, HOSTED_HEAVY = "ubuntu-slim", "ubuntu-latest"
-KEYS = {"provider", "order", "gate", "fail_over_minutes", "stall_minutes", "targets", "stages", "checks", "plumbing",
+KEYS = {"provider", "order", "gate", "fail_over_minutes", "stall_minutes", "refused_retry_minutes", "listed_hours", "targets", "stages", "checks", "plumbing",
         "suites"}
 TARGET_KEYS = {Kind.HOSTED: {"kind", "light", "heavy"}, Kind.POOL: {"kind", "label"}}
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
@@ -74,8 +76,16 @@ class CiSettings:
     provider: str = PROVIDER
     order: tuple[str, ...] = ("hosted",)
     gate: str = ""
+    # chosen: a blip or a pool rebuilding its image looks like down; how long to wait it out before moving is a person's
     fail_over_minutes: int = 10
+    # chosen: a runner restarting looks like nothing can take the job; how long before a re-run is a person's call
     stall_minutes: int = 10
+    # a target the CI system refused (billing) stays refused until a run there starts, a person sets the order, or
+    # this long has passed, when it is tried once
+    # chosen: GitHub does not tell when a spending limit is raised or a billing cycle resets
+    refused_retry_minutes: int = 180
+    # chosen: how far back a person wants finished runs listed is theirs; every run still going is listed regardless
+    listed_hours: int = 24
     targets: dict[str, Target] = field(default_factory=lambda: {"hosted": hosted()})
     stages: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (name, job globs), in order
     checks: tuple[tuple[str, str], ...] = ()  # (job glob, what it proves), first match wins
@@ -143,6 +153,11 @@ def parse(raw: object, path: Path | str, project: str) -> CiSettings:
         value = raw.get(key, getattr(CiSettings, key))
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
             raise CiSettingsError(f"{path}: ci.{key} must be a whole number of minutes from {low} to {high}")
+        minutes[key] = value
+    for key, unit in (("refused_retry_minutes", "minutes"), ("listed_hours", "hours")):
+        value = raw.get(key, getattr(CiSettings, key))
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise CiSettingsError(f"{path}: ci.{key} must be a whole number of {unit}, at least 1")
         minutes[key] = value
     return CiSettings(provider=provider, order=order, gate=gate.strip(), targets=targets, declared=True,
                       stages=_stages(raw.get("stages", []), path), checks=_checks(raw.get("checks", {}), path),

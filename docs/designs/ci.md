@@ -22,8 +22,7 @@ task 4 (the route logic), the Desk panel, and the `mode`/`use` parts of tasks 1,
   `["hosted", "pool"]` ("hosted, and the pool while GitHub is down") was not expressible. Targets are named tables
   (`[ci.targets.<name>]`, kind `hosted` or `pool`), so a second pool is one more table.
 - **Health from the CI system, no heartbeat.** A pool is healthy while GitHub lists one of its runners online (the
-  runners API); hosted is healthy while GitHub's status page reports no Actions outage and no run was refused on
-  billing in the last hour. The pool manager no longer writes a heartbeat or decides the route: CI control does,
+  runners API); hosted is healthy while GitHub's status page reports no Actions outage; refused by GitHub on billing, it stays down until a run there starts, a person sets the order, or `[ci] refused_retry_minutes` passes and it is tried once (GitHub says nothing when a limit is raised or a cycle resets). The pool manager no longer writes a heartbeat or decides the route: CI control does,
   on the engine, for every project.
 - **The routing state is the target's labels.** `FACTORY_CI_TARGET`, `FACTORY_CI_LIGHT`, `FACTORY_CI_HEAVY` (JSON
   `runs-on`) and `FACTORY_CI_ORDER` replace `FACTORY_CI_MODE`/`ROUTE`/`HEARTBEAT_AT`: the router reads labels and

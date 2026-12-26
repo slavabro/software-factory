@@ -15,9 +15,9 @@ Code: `plugins/factory/sfactory/ci/` (standard library), `engine/engine/workflow
 | **CI system** (provider) | What runs the jobs: GitHub Actions today. Everything above it reads one model, so another system is one new provider class |
 | **Target** | A place jobs can run. `hosted`: the CI system's own runners (they cost its minutes). `pool`: runners on your own machines, found by a label (free) |
 | **Order** | The targets in order of preference. CI runs on the first healthy one |
-| **Health** | Whether a target can take jobs now: a pool while at least one of its runners is online; GitHub's hosted runners while GitHub reports no Actions outage and refused no run of this project on billing in the last hour |
+| **Health** | Whether a target can take jobs now: a pool while at least one of its runners is online; GitHub's hosted runners while GitHub reports no Actions outage. Once refused by GitHub on billing, it stays down until a run there starts, a person sets the order, or `[ci] refused_retry_minutes` passes and it is tried once |
 | **Pipeline** | One run of one workflow on one commit; its jobs, where each ran, how long it waited for a runner and how long it took |
-| **Stage** | Jobs that became ready together (the jobs they need had finished). Read from when each job became ready, so it holds for any CI system without reading its workflow files |
+| **Stage** | Jobs that became ready together: a job made ready after one of the stage before it finished may need it and starts the next stage; one made ready while that stage was still going shares it. Read from when each job became ready and ended, so it holds for any CI system without reading its workflow files |
 | **Gate** | The job merge and deploy wait for (`[ci] gate`, e.g. FamilyOffice's `CI OK`): drawn as ◆ |
 | **Stuck** | A job queued past `stall_minutes` that nothing will take, or a run the CI system refused |
 

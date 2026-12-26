@@ -13,29 +13,49 @@ its labels. A job the CI system refused (billing) is stuck too, and is rescued o
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
-from .model import Health, Job, Pipeline, State, Stuck, Target
+from .model import Health, Job, Kind, Pipeline, State, Stuck, Target
 
-REFUSAL_HOLD = 3 * 3600.0  # a target that refused jobs on billing stays down this long after the last refusal (a person must fix it)
+def refusals(pipelines: list[Pipeline], targets: dict[str, Target]) -> tuple[dict[str, float], dict[str, float]]:
+    """(refused, started): for each of the CI system's own targets, when the newest run read was made that had a job
+    there the CI system refused to start (billing), and the newest that had a job there a runner took."""
+    refused: dict[str, float] = {}
+    started: dict[str, float] = {}
+    for p in pipelines:
+        for name, t in targets.items():
+            if t.kind is not Kind.HOSTED:
+                continue
+            mine = [j for j in p.jobs or () if set(j.labels) & set(t.light + t.heavy)]
+            at = p.created or 0.0
+            if any(j.refused for j in mine):
+                refused[name] = max(at, refused.get(name, at))
+            if any(j.runner and not j.refused for j in mine):
+                started[name] = max(at, started.get(name, at))
+    return refused, started
 
 
-def hold_refused(health: dict[str, Health], refused_at: dict[str, float], now: float,
-                 hold: float = REFUSAL_HOLD) -> tuple[dict[str, Health], dict[str, float]]:
-    """Health with a billing refusal remembered. The refusal is read from recent failed runs, and those stop being evidence once CI
-    has moved away and the runs are rescued or age out: the target then looks healthy with nothing having proved it, CI moves
-    back, the next runs are refused, and CI flaps. So a refusal marks the target down for `hold` after the last one seen (one
-    trial per hold instead of one every few minutes). Returns the health and the refusals still remembered."""
-    seen = {name: at for name, at in refused_at.items() if now - at < hold}
-    out = dict(health)
+def hold_refused(health: dict[str, Health], refused: dict[str, float], started: dict[str, float],
+                 held: dict[str, float], seen: dict[str, float], now: float,
+                 retry: float) -> tuple[dict[str, Health], dict[str, float], dict[str, float]]:
+    """Health with each billing refusal held as a state. A refusal not seen before (`seen`: the newest one counted,
+    by when its run was made) holds its target from `now`; the hold ends when a run there newer than the refusal
+    starts, when a person sets the order (control.use clears `held`), or after `retry` seconds, when the target is
+    tried once: GitHub says nothing when a spending limit is raised or a billing cycle resets, and a target CI moved
+    away from gets no run that could show it. Returns the health and the holds and refusals counted, to keep."""
+    held, seen, out = dict(held), dict(seen), dict(health)
     for name, h in health.items():
-        if h.refused:
-            seen[name] = now
-        elif name in seen and h.ok:
-            ago, left = round((now - seen[name]) / 60), max(1, round((hold - (now - seen[name])) / 60))
-            out[name] = Health(name, False, f"GitHub refused its runs on billing {ago} min ago (Actions minutes or the spending "
-                                            f"limit); CI tries it again in about {left} min", refused=True)
-    return out, seen
+        if name in refused and refused[name] > seen.get(name, float("-inf")):
+            held[name], seen[name] = now, refused[name]
+        if name in held and started.get(name, float("-inf")) > seen.get(name, float("-inf")):
+            del held[name]  # a run there started since it was refused: it works again
+        if name in held and now < held[name] + retry:
+            again = time.strftime("%H:%M", time.localtime(held[name] + retry))
+            out[name] = Health(name, False, f"GitHub refused its runs on billing (Actions minutes or the spending "
+                                            f"limit); CI tries there again at {again}, or now if you set the order",
+                               refused=True)
+    return out, held, seen
 
 
 @dataclass(frozen=True)
