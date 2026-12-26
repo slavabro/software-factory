@@ -362,6 +362,14 @@ class Processes(Project):
         self.proc("sample", process(triggers=[{"manual": {"inputs": {"task": "task"}}}]))
         self.assertProblem('by hand is {"manual": true}')
 
+    def test_a_schedule_may_say_why_only_a_person_chooses_it_and_nothing_else_may(self):
+        self.proc("sample", process(triggers=[{"schedule": "0 6 * * 1", "chosen": "no event asks for it"}]))
+        self.assertEqual(self.errors(), [])
+        self.proc("sample", process(triggers=[{"schedule": "0 6 * * 1", "chosen": " "}]))
+        self.assertProblem("`chosen`: why only a person can choose it, in words")
+        self.proc("sample", process(triggers=[{"event": "pr.merged", "chosen": "no event asks for it"}]))
+        self.assertProblem("unknown key `chosen`")  # an event says when: there is nothing to choose
+
     def test_a_steps_stage_starts_a_stage_until_the_next(self):
         steps = [{"id": "a", "block": "factory:verify", "stage": "Check"}, {"id": "b", "block": "factory:tasks"},
                  {"id": "c", "block": "factory:specs", "stage": "More"}]

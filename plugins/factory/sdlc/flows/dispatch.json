@@ -10,7 +10,7 @@
     {"event": "task.done"},
     {"event": "run.ended"},
     {"event": "run.waiting"},
-    {"schedule": "*/30 * * * *"}
+    {"schedule": "*/30 * * * *", "chosen": "the net under task.approved, task.done, run.ended and run.waiting, and dispatch's on/off switch: a task approved outside the factory, or room a setting makes (max_parallel, the spend switch, a limit back under), sends no event; how long such a change may wait is a person's call"}
   ],
   "steps": [
     {"id": "look", "block": "factory:dispatch-look", "stage": "Dispatch", "description": "Read the approved queue",

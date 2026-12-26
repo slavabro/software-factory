@@ -8,7 +8,8 @@
   ],
   "triggers": [
     {
-      "schedule": "0 6 * * 1"
+      "schedule": "0 6 * * 1",
+      "chosen": "a cadence: a dependency's new release reaches no event the factory hears, so when to look is a person's call"
     },
     {
       "manual": true
