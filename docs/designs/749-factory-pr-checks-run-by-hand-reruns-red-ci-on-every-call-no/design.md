@@ -18,6 +18,8 @@ the rule reads that first, the same in a flow run and by hand.
 | 2 | `plugins/factory/sfactory/merge/github.py` | Modify | `reran` from `gh run list --commit HEAD --json attempt` and `gh run view ID --attempt N` |
 | 3 | `plugins/factory/sfactory/merge/checks.py` | Modify | Read the re-run from the forge; the file keeps only the wait for it to show |
 | 4 | `tests/test_merge.py` | Modify | FakeForge `reran`; CLI path (`out=None`) twice on a red head reruns once; a GitHub forge test |
+| 5 | `tests/test_lane.py` | Modify | The lane's fake forge gains `reran` (the port grew) |
+| 6 | `tests/forge_standin.py` | Modify | The stand-in `gh` the engine scenarios run against answers `run list --commit` with `attempt` and a running re-run's status, and `run view ID --attempt N --json conclusion` |
 
 ## Technical Design
 
@@ -175,3 +177,8 @@ Reuse `FakeForge`, `run_checks`, `pr`, `ok`.
   Recommended and built: keep each kind's own once, the kind read from how the attempt CI ran again had ended (`gh run
   view ID --attempt N --json conclusion`); `reran` returns those conclusions instead of a bool. Test 5 proves it.
 - [x] `gh run list` `attempt` field availability. Recommended: confirm on the installed `gh` in build; if absent, use `gh api repos/.../actions/runs?head_sha=` `run_attempt` inside `reran`, the port unchanged.
+- [x] CI sent the build back: the engine scenario `test_red_checks_go_back_to_the_build_with_the_log_and_then_land`
+  never reached approve-merge, because the stand-in forge (`tests/forge_standin.py`) gave no `attempt` on
+  `gh run list --commit` and did not know `gh run view --attempt`, so `reran` never saw the re-run and red was re-run
+  on every read. Recommended and built: the stand-in answers both as GitHub does (Files rows 5 and 6; row 5 was
+  already changed by the first build).

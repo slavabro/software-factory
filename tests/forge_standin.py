@@ -69,8 +69,9 @@ def run_of(sha):
     return runs[sha]
 
 
-def conclusion(sha):
-    attempt = run_of(sha)["attempt"]
+def conclusion(sha, attempt=None):
+    """How the commit's run ended: its latest attempt, or the one `attempt` names."""
+    attempt = attempt or run_of(sha)["attempt"]
     if has(sha, "ci-red"):
         return "failure"
     if has(sha, "ci-flaky") and attempt == 1:
@@ -198,7 +199,9 @@ elif cmd == ["label", "create"]:
 elif cmd == ["run", "list"] and "--commit" in args:
     sha = opt("--commit")
     r = run_of(sha)
-    print(json.dumps([{"databaseId": r["id"], "status": "completed", "conclusion": conclusion(sha)}]))
+    running = bool(r.get("running"))  # a re-run asked for goes until the checks were read once more
+    print(json.dumps([{"databaseId": r["id"], "status": "in_progress" if running else "completed",
+                       "conclusion": "" if running else conclusion(sha), "attempt": r["attempt"]}]))
 elif cmd == ["run", "list"]:  # the event reader's list: a re-run shows running once, then finished, as CI goes on
     listed = []
     for sha, r in db.get("runs", {}).items():
@@ -224,6 +227,9 @@ elif cmd == ["run", "view"] and "--log-failed" in args:
     sha = next(s for s, r in db.get("runs", {}).items() if str(r["id"]) == args[2])
     why = "ci-red is in the tree" if has(sha, "ci-red") else "a flaky test"
     print(f"Tests\tRun tests\tFAILED tests/test_work.py::test_it - {why}")
+elif cmd == ["run", "view"] and "--attempt" in args:  # how one earlier attempt of a run ended
+    sha = next(s for s, r in db.get("runs", {}).items() if str(r["id"]) == args[2])
+    print(json.dumps({"conclusion": conclusion(sha, int(opt("--attempt")))}))
 elif args[:1] == ["api"]:
     method = opt("-X", "GET")
     path = next(a for a in args[1:] if a.startswith("repos/"))
