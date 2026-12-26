@@ -130,17 +130,12 @@ class ClaudeStreamTest(unittest.TestCase):
         self.assertEqual(len(got.boxed), 1)
         self.assertEqual(agentresult.boxed_note(got.boxed).count("python -m unittest"), 1)
 
-    def test_sqlite_refusing_a_folder_is_a_box_refusal_only_in_a_failed_shell_result(self):
-        said = "sqlite3.OperationalError: unable to open database file"
-        got = self.read(shell("1", "python -m unittest tests.x"), answer("1", said, True))
-        self.assertEqual([b.command for b in got.boxed], ["python -m unittest tests.x"])
-        for lines in (
-            [shell("1", "echo hi"), answer("1", said, False)],  # a passing command printed it
-            [event("assistant", {"type": "text", "text": said})],  # the agent's own words
-            [shell("1", "sqlite3 missing.db"), answer("1", "Error: unable to open", True)],  # other words
-        ):
-            with self.subTest(lines=lines[0][:60]):
-                self.assertEqual(self.read(*lines).boxed, ())
+    def test_sqlite_unable_to_open_a_database_is_the_change_s_failure_not_the_box_s(self):
+        # sqlite prints the same line, with no path and no errno, for a folder the box refuses and for a folder the
+        # change never made: a test that cannot open its database is a bug to fix (its path from STATE), not a box line.
+        missing = "sqlite3.OperationalError: unable to open database file"  # tests/x.py opened work/no-such-dir/x.db
+        got = self.read(shell("1", "python -m unittest tests.x"), answer("1", missing, True))
+        self.assertEqual(got.boxed, ())
 
     def test_a_killed_agent_leaves_its_last_words_and_its_trail(self):
         got = self.read(shell("1", "make build"), event("assistant", {"type": "text", "text": "Running the build now."}),

@@ -99,7 +99,7 @@ Fixtures reused: `shell`, `answer`, `event` in `tests/test_agentresult.py`.
 
 ## Implementation Checklist
 
-1. [x] Modify `plugins/factory/sfactory/agentresult.py`: add the sqlite row to `BOX_SIGNATURES`.
+1. [ ] Modify `plugins/factory/sfactory/agentresult.py`: add the sqlite row to `BOX_SIGNATURES`.
 2. [x] Modify `engine/tests/__init__.py`: export `IN_A_RUN`.
 3. [x] Modify `engine/tests/test_desk.py`: import `IN_A_RUN` and skip the deploy-lock test inside a run.
 4. [x] Modify `tests/test_agentresult.py`: add the test above.
@@ -107,12 +107,19 @@ Fixtures reused: `shell`, `answer`, `event` in `tests/test_agentresult.py`.
 
 ## Acceptance Criteria
 
-- [x] `BOX_SIGNATURES["claude-stream"]` in `plugins/factory/sfactory/agentresult.py` matches `unable to open database file` (test 1).
+- [ ] `BOX_SIGNATURES["claude-stream"]` in `plugins/factory/sfactory/agentresult.py` matches `unable to open database file` (test 1).
 - [x] That text in a passing command's output, in the agent's words, or as partial text is not a refusal (test 1).
 - [x] `test_a_second_deploy_is_refused_while_one_runs` skips when launched inside a run and still runs outside (reading the code).
 - [x] The engine tests inside the box end with no failure: pass or skip (run in the box).
 
 ## Open Questions
 
-- [ ] The ask's 4 Desk tests and the Temporal timeout did not reproduce in the box on this tree (flow tests 150 of 150, `test_desk` 101 of 102). Recommended: treat the leak as already fixed by the rename and the isolation module, and re-run the full engine suite in the box when the build ends; if a test still fails with the sqlite text, fix its own path the same way (state from `STATE`), because the signature now names it.
+- [ ] The ask's 4 Desk tests and the Temporal timeout did not reproduce in the box on this tree (flow tests 150 of 150, `test_desk` 101 of 102). Recommended: treat the leak as already fixed by the rename and the isolation module, and re-run the full engine suite in the box when the build ends; if a test still fails with the sqlite text, fix its own path the same way (state from `STATE`): the text is the change's to fix, not a box line (next question).
 - [ ] The Temporal server's 5 s start in the box. Recommended: leave it; a start waiting on the server's own readiness is a separate task if it recurs, since it did not fail here.
+- [ ] The sqlite row in `BOX_SIGNATURES` (checklist 1, criterion 1), raised by the review (code and architect lenses).
+  Recommended and done: drop it. sqlite prints `unable to open database file`, with no path and no errno, both for a
+  folder the box refuses and for a folder the change never made (checked in the box: `~/Library/x.db` and
+  `$TMPDIR/no-such-dir/x.db` print the same line), so no condition on that text can tell the box's refusal from a bug,
+  and naming it the box's would hide the very leak this task is about. Item 1 is left unticked on purpose, the skill keeps
+  its old wording, and test 1 becomes its negative: that text in a failed test command is not boxed. A box refusal that
+  shows the OS's own words (`Operation not permitted`) is still named, by the existing row.

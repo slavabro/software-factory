@@ -178,8 +178,7 @@ def _claude_json(raw: str) -> AgentResult:
 # keyed by format: a second client adds its own row and its own test. Only the text of a failed shell tool result is
 # matched, never what the agent said or what a passing command printed.
 BOX_SIGNATURES: dict[str, tuple[re.Pattern[str], ...]] = {
-    "claude-stream": (re.compile(r"operation not permitted", re.I),
-                      re.compile(r"unable to open database file", re.I)),  # sqlite in a box that cannot write the folder
+    "claude-stream": (re.compile(r"operation not permitted", re.I),),
 }
 
 
