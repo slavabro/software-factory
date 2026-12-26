@@ -79,7 +79,8 @@ MISSING_HANDLER = "missing_handler"  # a signal or update the run received has n
 SCHEDULE_TYPE = "schedule_workflow_type"  # a schedule starts a type that is not registered
 OTHER_QUEUE = "other_queue"  # a run or schedule of a registered type sits on a queue the worker doesn't serve
 
-# Exit codes of the CLIs.
+# Exit codes of the CLIs: 64 for a bad command line, apart from argparse's own 2.
+# source: docs/designs/safe-deploys.md, the CLI's contract with a deployer (0 pass, 1 reject, 2 retry); sysexits.h EX_USAGE
 EXIT_PASS, EXIT_REJECT, EXIT_RETRY, EXIT_USAGE = 0, 1, 2, 64
 
 

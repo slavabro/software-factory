@@ -52,7 +52,9 @@ CODE = [FACTORY / "sfactory", ROOT / "engine" / "engine", ROOT / "runtime" / "fa
 ALLOWLIST = Path(__file__).with_name("values_allowlist")  # one file per area
 # Areas whose numbers are all gone, by file and name: neither comes back (the allowlist only shrinks)
 CLOSED = {"caps-and-views": "Caps, sizes and what a view shows", "test-support": "Test support and sample data",
-          "slow-and-usual": "Slow and usual", "schedules": "Flow schedules"}
+          "slow-and-usual": "Slow and usual", "schedules": "Flow schedules",
+          "engine-waits": "Engine waits that stand for a signal, a build or a write",
+          "crash-and-stop": "Crash and stop bounds", "outside-calls": "Calls to outside systems"}
 # Code whose numbers decide nothing the system does, each with why: not scanned
 ILLUSTRATION = {
     "engine/engine/desk/samples.py": "the sample data a page is opened with to look at it (desk/preview.py) or test it: "
@@ -64,7 +66,8 @@ SETTINGS = [FACTORY / "sfactory" / p for p in (
     "config.py", "costconfig.py", "supportsettings.py", "branches/settings.py", "ci/settings.py",
     "ci/suites.py",  # a test suite's `[ci.suites.<name>]` (Suite): its shard budget and the most at once
     "deploy/settings.py", "look/settings.py", "machine/settings.py", "merge/settings.py", "tasks/settings.py",
-    "engine.py")] + [  # engine.py: engine.toml's keys its own processes read (Shared)
+    "engine.py",  # engine.py: engine.toml's keys its own processes read (Shared)
+    "practices.py")] + [  # practices.py: how much a shipped practice may hold (Limits)
     ROOT / "engine" / "engine" / "settings.py",
     ROOT / "engine" / "engine" / "readings.py",  # each reader's fresh: engine.toml's [readings."<kind>"] default
     ROOT / "runtime" / "factory_runtime" / "temporal" / "settings.py",  # a product's Temporal settings (TemporalSettings)

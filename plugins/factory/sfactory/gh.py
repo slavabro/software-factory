@@ -95,6 +95,8 @@ def every(read: Callable[[int], list[Any]], until: Callable[[list[Any]], bool] |
     is wanted (a list sorted newest first)."""
     limit = PER_PAGE
     while len(got := read(limit)) >= limit and not (until is not None and until(got)):
+        # Asking for twice as many each time reads at most twice the list, plus a page, in all.
+        # source: the doubling of a dynamic table (Cormen et al., Introduction to Algorithms, 17.4)
         limit *= 2
     return got
 

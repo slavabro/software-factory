@@ -5,8 +5,6 @@ so) it goes on as new on that build. No time ends the wait; it holds nothing mea
 
 from __future__ import annotations
 
-from datetime import timedelta
-
 from temporalio import workflow
 from temporalio.common import RetryPolicy, VersioningBehavior
 from temporalio.exceptions import ActivityError, CancelledError
@@ -14,8 +12,6 @@ from temporalio.exceptions import ActivityError, CancelledError
 with workflow.unsafe.imports_passed_through():
     from factory_runtime.process import STEP_RETRY
     from engine.models import BEHIND, SignalInput, SweepInput
-
-KEEP_TRYING = timedelta(hours=6)  # the poll and the watch send a signal once: it is not given up on a busy log
 
 
 def turn_ended(activity: str, result: object) -> bool:
@@ -37,9 +33,11 @@ class SupportSignal:
     @workflow.run
     async def run(self, inp: SignalInput) -> str:
         said: str = await workflow.execute_activity(
-            "support_take", inp, result_type=str, schedule_to_close_timeout=KEEP_TRYING,
-            retry_policy=RetryPolicy(), summary="write the signal into the case log")  # Temporal's own backoff: nothing
-        # else sends the signal again, and its write is once per signal id
+            "support_take", inp, result_type=str, retry_policy=RetryPolicy(),
+            summary="write the signal into the case log")  # no time of its own (the liveness rule's): the poll and the
+        # watch send a signal once, so passing trouble (a busy log) is tried again, on Temporal's own backoff, until it
+        # lands; its write is once per signal id. Each try and its last failure show in Temporal's history and on the
+        # run page, where a person can stop it.
         if said == BEHIND:
             if not workflow.info().is_target_worker_deployment_version_changed():
                 await workflow.wait_condition(lambda: self.build_current)
