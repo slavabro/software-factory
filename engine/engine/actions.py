@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from temporalio.client import Client
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import ops
+from engine import attachments, ops
 from engine.activities import flows as flow_acts
 from engine.factory import bindings as factory_bindings
 from engine.factory import delivery as factory_delivery
@@ -183,6 +183,11 @@ def plan(settings: EngineSettings, project_id: str, action: str, subject: str = 
                 refused = f"{i.label}: one of {', '.join(v for v, _ in i.options) or 'nothing yet'}"
             elif value_in and i.type == "flag" and value_in != "yes":
                 refused = f"{i.label}: ticked (yes) or left out"
+            elif value_in and i.type == attachments.KIND:
+                try:
+                    attachments.read(value_in)
+                except ValueError as e:
+                    refused = f"{i.label}: {e}"
         if not refused and needs_port is not None and needs_port.key in opened:
             port_now = opened[needs_port.key]
             if needs not in port_now.can:
@@ -248,22 +253,31 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
         raise ops.OpError(checked.refused)
     ref = _project(settings, project_id)
     target = factory_targets.BY_KEY[checked.target]
+    given = dict(checked.given)
+    for i in checked.inputs:  # images are written for the run and the run keeps where, never the bytes
+        if i.type == attachments.KIND and given.get(i.name):
+            given[i.name] = await asyncio.to_thread(attachments.stage, settings, given[i.name])
     data = {**(extra or {}), "action": action, "target": target.key, **({target.data: subject} if subject else {}),
-            **{k: v for k, v in checked.given.items() if v}}
+            **{k: v for k, v in given.items() if v}}
+    images = [i.name for i in checked.inputs if i.type == attachments.KIND]
     try:
-        workflow_id = await flow_acts.start_flow(
-            client, FlowInput(ref=ref.model_copy(update={"process": checked.flow}), target=target.key,
-                              subject=subject, who=who, person=person, trigger="manual", data=data,
-                              depth=depth),
-            key or workflow_key(checked), once=bool(key))
-    except RPCError as e:
-        if e.status == RPCStatusCode.ALREADY_EXISTS:
-            raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None
+        try:
+            workflow_id = await flow_acts.start_flow(
+                client, FlowInput(ref=ref.model_copy(update={"process": checked.flow}), target=target.key,
+                                  subject=subject, who=who, person=person, trigger="manual", data=data,
+                                  depth=depth),
+                key or workflow_key(checked), once=bool(key))
+        except RPCError as e:
+            if e.status == RPCStatusCode.ALREADY_EXISTS:
+                raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None
+            raise
+        ops.log_action(settings, who, ACTIONS_LOG, f"{project_id}/{action}" + (f"/{subject}" if subject else ""), None,
+                       {"flow": checked.flow, "workflow": workflow_id, "given": given})
+        if refused := await flow_acts.started(client, workflow_id):
+            raise ops.OpError(f"{checked.flow} did not start: {refused}")
+    except BaseException:
+        await asyncio.to_thread(attachments.forget, settings, given, images)  # the run never began: nothing keeps them
         raise
-    ops.log_action(settings, who, ACTIONS_LOG, f"{project_id}/{action}" + (f"/{subject}" if subject else ""), None,
-                   {"flow": checked.flow, "workflow": workflow_id, "given": checked.given})
-    if refused := await flow_acts.started(client, workflow_id):
-        raise ops.OpError(f"{checked.flow} did not start: {refused}")
     return Acted(plan=checked, workflow_id=workflow_id)
 
 

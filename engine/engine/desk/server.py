@@ -72,9 +72,7 @@ from engine.support import service as support_service
 
 T = TypeVar("T")
 
-# The most a request's body may hold: the largest a provider's webhook sends, the one body that comes before anything
-# says who sent it (a Desk form or the API's JSON is far smaller).
-BODY_LIMIT = max(p.payload_bytes for p in hooks.PROVIDERS.values())
+BODY_LIMIT = hooks.BODY_LIMIT  # the most a request's body may hold
 # Kept files served as they are (in a sandbox); every other kept file shows as text.
 KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **keptpage.PICTURES, ".pdf": "application/pdf"}
 # The sign-in holds while desk.token stays the same (a changed token refuses it): kept as long as a browser keeps any.
@@ -82,7 +80,8 @@ KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **kep
 COOKIE_MAX_AGE = 400 * 24 * 3600
 MARKER = "X-Factory-Desk"
 HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; "
+                               "form-action 'self'",
     "X-Content-Type-Options": "nosniff",
     # same-origin, not no-referrer: under no-referrer a browser sends `Origin: null` even on a same-origin form POST
     # (Fetch, "serialize a request origin"), and the Origin check would refuse every change. same-origin still sends

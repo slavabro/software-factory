@@ -27,6 +27,14 @@ class Intake(unittest.TestCase):
                      "Find a task by its words.", "- 3 (done): The slice", "PR 12: Pages", "another draft"):
             self.assertIn(said, text)
 
+    def test_the_agent_is_told_where_the_images_the_person_added_are_and_a_task_without_images_reads_as_before(self):
+        plain = intake.backlog_text("let me filter", TASKS, KINDS, PLANS, "")
+        shown = intake.backlog_text("let me filter", TASKS, KINDS, PLANS, "", images=[("shot.png", "/state/attachments/ab/1.png")])
+        self.assertNotIn("Images the person added", plain)
+        self.assertIn("- shot.png: /state/attachments/ab/1.png", shown)
+        self.assertLess(shown.index("let me filter"), shown.index("shot.png"))
+        self.assertLess(shown.index("shot.png"), shown.index("What a task's fields may hold"))
+
     def test_the_agent_reads_every_task_whole(self):
         """backlog.md is a file the agent reads: every closed task and every body, whole."""
         long = "a body " * 300

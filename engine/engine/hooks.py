@@ -58,6 +58,10 @@ PROVIDERS: dict[str, Provider] = {
                        25 * 1024 * 1024),
 }
 
+# The most a request's body may hold: the largest a provider's webhook sends, the one body that comes before anything
+# says who sent it (a Desk form or the API's JSON is far smaller). Images added to an action ride in such a body too.
+BODY_LIMIT = max(p.payload_bytes for p in PROVIDERS.values())
+
 
 def secret() -> bytes | None:
     try:

@@ -642,6 +642,16 @@ def _open_prs(cwd: Path, gh: str) -> str:
                      + ", ".join(f["path"] for f in r.get("files", [])[:25]) for r in rows)
 
 
+def _images(kept: str) -> list[tuple[str, str]]:
+    """The images the run was started with, as (name, path) of the files that still exist (the action's `images`)."""
+    try:
+        got = json.loads(kept) if kept else []
+    except ValueError:
+        return []
+    return [(str(i["name"]), str(i["path"])) for i in got if isinstance(i, dict) and "name" in i
+            and Path(str(i.get("path", ""))).is_file()] if isinstance(got, list) else []
+
+
 def intake_context(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     ask = data(env).get("ask", "").strip()
     if not ask:
@@ -649,7 +659,8 @@ def intake_context(env: Mapping[str, str], cwd: Path, gh: str = "gh") -> str:
     run, _, tasks, kinds, buckets = _choices(env, cwd)
     waiting = [r.data.get("ask", "") for r in runlog.open_runs()
                if r.project == run.project and r.process == run.process and r.id != run.id]
-    text = intake.backlog_text(ask, tasks, kinds, buckets, _open_prs(cwd, gh), waiting)
+    shown = _images(data(env).get("images", ""))
+    text = intake.backlog_text(ask, tasks, kinds, buckets, _open_prs(cwd, gh), waiting, shown)
     return _keep(env, {"backlog.md": text}, f"{sum(not t.is_closed for t in tasks)} open tasks to compare with")
 
 

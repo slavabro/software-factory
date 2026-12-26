@@ -57,7 +57,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from engine import attributes, behind, discuss, factory
+from engine import attachments, attributes, behind, discuss, factory
 from engine import prlisten, process, sleeps
 from factory_runtime.temporal import liveness
 from engine.activities.repo import gone_on
@@ -497,7 +497,7 @@ class FlowActivities:
         """What the engine owes a run that ended (flow.close recorded it, filed what it kept and wrote its report), by
         whatever ended it: once it failed the way an earlier failed run of the process in a row did (once for each
         cause, flow.failed_before), its schedules pause with a note (a person looks, then resumes them); its end is told,
-        as events, and to the runs waiting for its place; its pin goes, and its sessions' records unless it can be
+        as events, and to the runs waiting for its place; its pin goes, and its sessions' records and the images added to it unless it can be
         resumed."""
         try:
             closed = await self._close(inp)
@@ -506,8 +506,10 @@ class FlowActivities:
         finally:
             await asyncio.to_thread(factory_flow.unpin_run, Path(inp.ref.repo), inp.run_id)
             run = runlog.get(inp.run_id)
-            if run is None or run.result != "failed":
+            if run is None or run.result != "failed":  # a failed run is run again: it still needs both
                 await asyncio.to_thread(agentsession.forget, inp.run_id)
+                if run is not None:  # the images added to it (an `images` input) are forgotten with it
+                    await asyncio.to_thread(attachments.forget, self.settings, run.data, list(run.data))
 
     async def _close(self, inp: FlowStepInput) -> FlowStepResult:
         run = runlog.get(inp.run_id)

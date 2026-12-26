@@ -21,12 +21,16 @@ FOUND = ("duplicates", "conflicts")  # lists of {"task": key} or {"pr": number},
 
 
 def backlog_text(ask: str, tasks: Sequence[Task], kinds: Sequence[str], buckets: Sequence[str],
-                 prs: str, waiting: Iterable[str] = ()) -> str:
+                 prs: str, waiting: Iterable[str] = (), images: Sequence[tuple[str, str]] = ()) -> str:
     """The words to draft from, then what the draft must fit and be compared with: every task, each body whole and the
     closed ones newest first. It is a file the agent reads (backlog.md), a part at a time if it must."""
     open_ = [t for t in tasks if not t.is_closed]
     closed = sorted((t for t in tasks if t.is_closed), key=lambda t: t.updated or "", reverse=True)
-    lines = ["# The words to draft a task from", "", ask.strip(), "", "# What a task's fields may hold", "",
+    lines = ["# The words to draft a task from", "", ask.strip(), ""]
+    if images:  # (name, path): files the agent opens to see what the person showed
+        lines += ["# Images the person added", "", "Open each file to see it; it is part of what they ask.", ""]
+        lines += [f"- {name}: {path}" for name, path in images] + [""]
+    lines += ["# What a task's fields may hold", "",
              f"- kind: {', '.join(kinds) or '(none named: leave it empty)'}",
              f"- bucket (the plan): {', '.join(buckets) or '(none: leave it empty)'}",
              f"- priority: {', '.join(PRIORITIES)}", f"- size: {', '.join(SIZES)}", "", f"# Open tasks ({len(open_)})", ""]

@@ -14,7 +14,7 @@ waiting. Read it a part at a time if it is long.
 
 ## 1. Understand the ask
 
-Read the file in full. Where the ask names a part of the product, look at the code and docs far enough to say what
+Read the file in full; when it lists images the person added, open each one (it is part of the ask). Where the ask names a part of the product, look at the code and docs far enough to say what
 happens today, so the description is true. Don't design or build the solution.
 
 ## 2. Compare

@@ -235,6 +235,7 @@ flow = "task-intake"
 needs = "create"
 inputs = [
   { name = "ask", label = "What do you want?", type = "long", required = true, help = "in your own words; you approve the drafted task before it is made" },
+  { name = "images", label = "Images", type = "images", help = "screenshots or pictures the agent reads with your words; they are kept only while the draft is open" },
 ]
 
 [actions."task.update"]

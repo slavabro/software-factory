@@ -8,6 +8,7 @@ settings, all from the same service."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import datetime as dt
@@ -31,7 +32,7 @@ from temporalio.client import Client
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
 from engine import attributes
-from engine import feeds, actions, api, backlog, ops, schedules, tokens
+from engine import attachments, feeds, actions, api, backlog, ops, schedules, tokens
 from engine import reports as engine_reports
 from engine.activities import flows as flow_acts
 from engine.cli import COMMANDS, parser
@@ -383,6 +384,49 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             self.assertEqual(status, 200, page)
             self.assertIn('class="drawer is-open', page)
             self.assertIn("One press", page)
+
+    async def test_an_image_added_to_a_task_from_your_words_reaches_the_draft_and_is_forgotten_when_the_run_ends(self):
+        shot = b"\x89PNG\r\n\x1a\n" + b"pixels"
+        async with self.worker:
+            await self.current()
+            await self.tracker_has_the_plan()
+            self.serve(self, self.settings)
+            self.sign_in()
+            page = self.get(f"/backlog/new?project={PROJECT}")[2]  # the served screen: the "+", the drop target, the list
+            for part in ('data-images', 'aria-label="Add an image"', 'class="images-list"', 'name="in.images"'):
+                self.assertIn(part, page)
+            self.assertEqual(self.get(f"/backlog/new?project={PROJECT}")[2].count("data-images"), page.count("data-images"))
+            hidden = {k: html.unescape(v) for k, v in  # the words form is the first of the two
+                      re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">',
+                                 page.split("Or fill the fields yourself")[0]) if k != "form"}
+            sent = {k: v for k, v in hidden.items() if k in ("project", "act", "flow", "back", "confirmed")}
+            before = {r.id for r in runlog.runs(PROJECT)}
+            status, headers, body = await asyncio.to_thread(partial(
+                self.post, "act", **sent | {"in.ask": "match this screenshot",
+                                           "in.images": attachments.encode([("shot.png", "image/png", shot)])}))
+            self.assertEqual(status, 303, body)
+            [run] = [r for r in runlog.runs(PROJECT) if r.id not in before]
+            waiting = await self.result(run.workflow)
+            self.assertEqual(waiting["state"], "waiting", waiting)
+            [image] = attachments.listed(runlog.get(run.id).data["images"])
+            self.assertEqual((image["name"], image["size"]), ("shot.png", len(shot)))
+            self.assertNotIn(base64.b64encode(shot).decode(), json.dumps(runlog.get(run.id).data))  # no bytes kept in it
+            self.assertEqual(Path(str(image["path"])).read_bytes(), shot)  # the draft step can open the file
+            logged = (self.settings.state / "actions.log").read_text() if (self.settings.state / "actions.log").exists() else ""
+            self.assertNotIn(base64.b64encode(shot).decode(), logged)
+            # the API and the CLI take the same input through the one action
+            refused = actions.plan(self.settings, PROJECT, "task.capture",
+                                   given={"ask": "x", "images": attachments.encode([("a.png", "image/jpeg", shot)])})
+            self.assertIn("it is not image/jpeg", refused.refused)
+            with self.assertRaises(api.Refused):
+                api.perform(api.ACTIONS["act"], api.Ctx(self.settings, "api", lambda op: None),
+                            {"project": PROJECT, "act": "task.capture", "in.ask": "x", "in.images": "nope"})
+            self.assertEqual(parser().parse_args(["task", "act", "--project", PROJECT, "--action", "task.capture",
+                                                  "--image", "a.png"]).image, ["a.png"])
+            # rejecting the draft ends the run, and the image goes with it
+            ended = await ops.answer_flow(self.client, self.settings, run.id, "approve", "rejected")
+            await self.result(ended)
+            self.assertFalse(Path(str(image["path"])).exists())
 
     async def test_a_task_from_your_words_is_drafted_redrafted_on_your_note_and_made_when_you_approve(self):
         async with self.worker:

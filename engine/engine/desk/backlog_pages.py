@@ -1066,6 +1066,17 @@ def confirm_settings(settings: EngineSettings, project_id: str, before: str, aft
 # none) and no count written down.
 
 STYLE = """
+.images-field{display:none}
+html.js .images-field{display:block}
+.images-bar{margin:4px 0;display:flex;gap:8px;align-items:center}
+.images-bar .help{margin:0}
+.images-add{min-width:28px;height:28px;padding:0 8px;line-height:1}
+.images-list{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+.images-list li{display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:var(--radius);
+padding:4px 6px;max-width:100%}
+.images-list img{width:32px;height:32px;object-fit:cover}
+.images-list .iname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:14em}
+.dropping{outline:2px dashed var(--ink);outline-offset:2px}
 .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px;margin-top:8px;
 align-items:start}
 .pcard{display:grid;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;
@@ -1276,6 +1287,69 @@ document.querySelectorAll(".col").forEach((col) => {
   col.addEventListener("drop", (ev) => {
     const go = target(col);
     if (go) { ev.preventDefault(); location.href = go; }
+  });
+});
+// images added to a new task: "+" or a drop on the form's box; each shows its name and a Remove; the form's one hidden
+// field holds them all (name, type, base64) and the form's size is kept under what a request may hold
+document.querySelectorAll("[data-images]").forEach((box) => {
+  const form = box.closest("form");
+  const hold = box.querySelector('input[type="hidden"]');
+  const pick = box.querySelector(".images-pick");
+  const list = box.querySelector(".images-list");
+  const say = box.querySelector("[data-images-say]");
+  const types = box.dataset.types.split(",");
+  const limit = Number(box.dataset.limit);
+  const items = [];
+  const size = () => new URLSearchParams(new FormData(form)).toString().length;
+  const sync = () => {
+    hold.value = items.length ? JSON.stringify(items.map(({ name, type, data }) => ({ name, type, data }))) : "";
+    list.replaceChildren(...items.map((it, n) => {
+      const li = document.createElement("li");
+      const img = document.createElement("img");
+      img.src = it.url; img.alt = "";
+      const name = document.createElement("span");
+      name.className = "iname"; name.textContent = it.name;
+      const rm = document.createElement("button");
+      rm.type = "button"; rm.textContent = "Remove"; rm.setAttribute("aria-label", `Remove ${it.name}`);
+      rm.addEventListener("click", () => { URL.revokeObjectURL(it.url); items.splice(n, 1); sync(); say.textContent = `${it.name} removed.`; });
+      li.append(img, name, rm);
+      return li;
+    }));
+  };
+  const add = async (files) => {
+    for (const file of files) {
+      if (!types.includes(file.type)) { say.textContent = `${file.name}: only PNG, JPEG, GIF and WebP images can be added.`; continue; }
+      const data = await new Promise((done) => {
+        const r = new FileReader();
+        r.onload = () => done(String(r.result).split(",")[1] || "");
+        r.readAsDataURL(file);
+      });
+      const item = { name: file.name, type: file.type, data, url: URL.createObjectURL(file) };
+      items.push(item); sync();
+      if (!data || size() > limit) {
+        items.pop(); URL.revokeObjectURL(item.url); sync();
+        say.textContent = `${file.name}: too large to send with this form.`;
+        continue;
+      }
+      say.textContent = `${file.name} added.`;
+    }
+  };
+  box.querySelector(".images-add").addEventListener("click", () => pick.click());
+  pick.addEventListener("change", () => { add([...pick.files]); pick.value = ""; });
+  const targets = [box, ...form.querySelectorAll("textarea")];
+  targets.forEach((t) => {
+    t.addEventListener("dragover", (ev) => {
+      if (![...(ev.dataTransfer?.types || [])].includes("Files")) return;
+      ev.preventDefault();
+      targets.forEach((x) => x.classList.add("dropping"));
+      say.textContent = "Drop the image here to add it.";
+    });
+    t.addEventListener("dragleave", () => { targets.forEach((x) => x.classList.remove("dropping")); say.textContent = ""; });
+    t.addEventListener("drop", (ev) => {
+      ev.preventDefault();
+      targets.forEach((x) => x.classList.remove("dropping"));
+      add([...ev.dataTransfer.files]);
+    });
   });
 });
 })();
