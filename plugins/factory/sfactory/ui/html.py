@@ -792,6 +792,23 @@ window.addEventListener("hashchange", () => {
 document.addEventListener("click", (ev) => {
   document.querySelectorAll("details.menu[open]").forEach((m) => { if (!m.contains(ev.target)) m.open = false; });
 });
+// a table cell cut to its column (CSS: table.t td) says all of its text as a title and takes focus, so a hover, the
+// keyboard and a tap read it whole; a cell that fits has neither. Checked again when the page changes size or is updated.
+const fits = () => document.querySelectorAll("table.t td:not(.num):not(.title)").forEach((td) => {
+  if (td.querySelector("details, form, button, input, select, textarea, .menu")) return;
+  const cut = td.scrollWidth > td.clientWidth;
+  const mine = td.hasAttribute("data-cut");
+  if (cut && !mine) {
+    td.setAttribute("data-cut", "");
+    td.title = td.textContent.trim().replace(/\s+/g, " ");
+    if (!td.querySelector("a, summary")) td.tabIndex = 0;
+  } else if (!cut && mine) {
+    td.removeAttribute("data-cut"); td.removeAttribute("title"); td.removeAttribute("tabindex");
+  }
+});
+fits();
+window.addEventListener("resize", fits);
+document.addEventListener("factory:updated", fits);
 // text search: hides what doesn't match (data-search: words, one a line, an item is found by but doesn't show; the
 // item's [data-why] says which of them found it). A list's search (data-list-search) also opens folded groups, hides
 // a group with nothing left and says how many match.
@@ -850,6 +867,8 @@ code{font:var(--size-note) var(--mono);overflow-wrap:anywhere}
 CSS: str = tokens.css_vars() + BASE_CSS + """
 html{scrollbar-gutter:stable}
 .clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+table.t td:not(.num):not(.title):not(:has(details,form,button,input,select,textarea,.menu)){max-width:var(--cell-measure);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+table.t td:not(.num):not(.title):not(:has(details,form,button,input,select,textarea,.menu))[data-cut]:focus,table.t td:not(.num):not(.title):not(:has(details,form,button,input,select,textarea,.menu))[data-cut]:focus-within{white-space:normal;overflow-wrap:anywhere}
 .clamp:focus{display:inline;-webkit-line-clamp:unset;line-clamp:none;overflow:visible}
 .wrap{padding:var(--space-m) var(--space-l)}
 h1{font-size:var(--size-title);font-weight:600;margin:12px 0 8px;text-wrap:balance}
@@ -1109,6 +1128,7 @@ table.t{min-width:0}
 table.t thead{display:none}
 table.t tr{display:block;padding:10px var(--space-s);border-bottom:1px solid var(--border)}
 table.t td{display:block;border:0;padding:2px 0;text-align:left}
+table.t td:not(.num):not(.title):not(:has(details,form,button,input,select,textarea,.menu)){max-width:none;overflow:visible;white-space:normal;overflow-wrap:anywhere}
 table.t td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:var(--size-label)}
 table.t tr.wide{padding-top:0}
 }
@@ -1581,7 +1601,7 @@ ul.active-filters a::after{content:"";position:absolute;inset:calc((var(--space-
 ul.active-filters a.clear{border-color:transparent;color:var(--ink)}
 table.list{font-size:var(--size-body)}
 table.list th,table.list td{padding:var(--space-xs) var(--space-s);vertical-align:middle;white-space:nowrap}
-table.list td.title{min-width:28ch;white-space:normal}
+table.list td.title{min-width:28ch;white-space:normal;overflow-wrap:anywhere}
 table.list td.title a{display:inline-block;vertical-align:middle;font-weight:600}
 table.list td.title .note{white-space:normal}
 table.list th a{display:inline-flex;align-items:center;min-height:var(--control);color:var(--fg);text-decoration:none}

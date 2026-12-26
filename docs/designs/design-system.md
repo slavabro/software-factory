@@ -186,6 +186,10 @@ What the layout fixes, the layout decides:
 - Words that may run long (a step's name in its box, the reason a step went badly) are whole in the page. The
   screen clamps them to two lines (`ui.clamp`, `.fc-title`); a hover (the title) or a tap shows all of it. Nothing
   is cut at a count of characters.
+- A table cell never widens its column past `--cell-measure` (`ui.tokens.CELL_MEASURE`, half the prose measure): text
+  too long is cut with an ellipsis, and all of it shows as a tooltip on hover, on keyboard focus and on a tap. It is
+  the shared `table` and `list_table` styles and script, nothing per table; on a phone cells stack and show whole.
+  `/design` has a sample ("A long cell").
 - The board places one column per cell (`grid-auto-flow: column`), so no count of columns is written down.
 - The exported costs page folds each cut, the department × project grid and its sessions past a glance, in plain
   `<details>`. Nothing is merged into an "Other" row.
