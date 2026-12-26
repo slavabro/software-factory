@@ -322,6 +322,20 @@ class IncrementalTests(Sandbox):
         self.assertFalse(usage.rebuilding())
         self.assertEqual([r.message_id for r in usage.records(rescan=False)], ["a"])
 
+    def test_a_scan_that_is_first_to_meet_an_older_store_rebuilds_it_and_does_not_wait_on_its_own_lock(self):
+        self.session([turn("a", at(0), self.work)])
+        usage.scan()
+        con = usage.connect()
+        con.execute("UPDATE meta SET value='4' WHERE key='schema'")
+        con.commit()
+        con.close()
+        done = threading.Thread(target=usage.scan, daemon=True)  # a daemon: a scan stuck on its own lock can't hold
+        done.start()                                              # the test process open
+        done.join(timeout=30)  # chosen: far past a one-file scan; only a scan waiting on itself reaches it
+        self.assertFalse(done.is_alive(), "the scan waits on the lock it holds")
+        self.assertFalse(usage.rebuilding())
+        self.assertEqual([r.message_id for r in usage.records(rescan=False)], ["a"])
+
 
 class StageTests(Sandbox):
     def depts(self, o):
