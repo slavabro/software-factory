@@ -1,6 +1,6 @@
 # #749: factory pr checks run by hand reruns red CI on every call, not once: the once is kept only in a flow run's folder
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -147,11 +147,11 @@ Reuse `FakeForge`, `run_checks`, `pr`, `ok`.
 
 ## Implementation Checklist
 
-1. Add `reran` to the `Forge` port in `plugins/factory/sfactory/merge/forge.py`.
-2. Implement `reran` in `plugins/factory/sfactory/merge/github.py`.
-3. Change `check_once` in `plugins/factory/sfactory/merge/checks.py` as shown and update its docstring.
-4. Add `reran` to every fake forge in `tests/test_merge.py` (and others that implement the port) and add tests 1-3.
-5. Run the tests named in Testing Approach (`python3 -m unittest tests.test_merge tests.test_lane`) and fix what they report.
+1. [x] Add `reran` to the `Forge` port in `plugins/factory/sfactory/merge/forge.py`.
+2. [x] Implement `reran` in `plugins/factory/sfactory/merge/github.py`.
+3. [x] Change `check_once` in `plugins/factory/sfactory/merge/checks.py` as shown and update its docstring.
+4. [x] Add `reran` to every fake forge in `tests/test_merge.py` (and others that implement the port) and add tests 1-3.
+5. [x] Run the tests named in Testing Approach (`python3 -m unittest tests.test_merge tests.test_lane`) and fix what they report.
 
 ## Acceptance Criteria
 
@@ -162,4 +162,4 @@ Reuse `FakeForge`, `run_checks`, `pr`, `ok`.
 ## Open Questions
 
 - [ ] A rerun a person pressed in the GitHub page also uses up the one automatic rerun. Recommended: keep it, because the head has had its second chance and the CI system says so.
-- [ ] `gh run list` `attempt` field availability. Recommended: confirm on the installed `gh` in build; if absent, use `gh api repos/.../actions/runs?head_sha=` `run_attempt` inside `reran`, the port unchanged.
+- [x] `gh run list` `attempt` field availability. Recommended: confirm on the installed `gh` in build; if absent, use `gh api repos/.../actions/runs?head_sha=` `run_attempt` inside `reran`, the port unchanged.

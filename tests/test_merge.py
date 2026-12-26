@@ -129,11 +129,12 @@ class CancelledTests(unittest.TestCase):
 
 
 class FakeForge:
-    """A forge that answers from a script: each read takes the next pull request (the last repeats)."""
+    """A forge that answers from a script: each read takes the next pull request (the last repeats). `reran`: CI's
+    record that the head was already run again (a run on attempt 2), as a forge read afresh after a re-run sees it."""
 
-    def __init__(self, *states, files=CODE, base_ci=BaseCi(False), rerun=True):
+    def __init__(self, *states, files=CODE, base_ci=BaseCi(False), rerun=True, reran=False):
         self.states, self.files_, self.base_ci_ = list(states), files, base_ci
-        self.rerun, self.calls, self.current = rerun, [], states[0]
+        self.rerun, self.reran_, self.calls, self.current = rerun, reran, [], states[0]
 
     def pull_request(self, number):
         self.current = self.states.pop(0) if len(self.states) > 1 else self.states[0]
@@ -157,6 +158,13 @@ class FakeForge:
     def rerun_failed(self, head):
         self.calls.append("rerun-failed")
         return self.rerun
+
+    def reran(self, head):
+        if isinstance(self.reran_, Exception):
+            raise self.reran_
+        if self.reran_ is not False:  # True: run again and finished; None: a re-run still goes
+            return self.reran_
+        return self.rerun and any(c in ("rerun", "rerun-failed") for c in self.calls)  # one it took, on this head
 
 
 class CliTests(unittest.TestCase):
@@ -189,11 +197,11 @@ class CliTests(unittest.TestCase):
                 mock.patch.dict("os.environ", {"FACTORY_OUT": str(out)}):
             self.assertEqual(self.run_cli(FakeForge(pr()), "checks", "7")[0], 0)
             self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], TEMPFAIL)  # its one re-run asked: not yet
-            code, text = self.run_cli(FakeForge(replace(red, checks=(ok("Tests"), Check("CI OK", True, "failure", "t2")))),
-                                      "checks", "7")
+            code, text = self.run_cli(FakeForge(replace(red, checks=(ok("Tests"), Check("CI OK", True, "failure", "t2"))),
+                                                reran=True), "checks", "7")
             self.assertEqual((code, text.rstrip().endswith("the log of aaaaaaa")), (1, True))  # red again: it counts
             self.assertEqual(self.run_cli(FakeForge(cancelled), "checks", "7")[0], TEMPFAIL)
-            self.assertEqual(self.run_cli(FakeForge(again), "checks", "7")[0], TEMPFAIL)
+            self.assertEqual(self.run_cli(FakeForge(again, reran=True), "checks", "7")[0], TEMPFAIL)
 
     def test_a_merged_pull_request_is_the_goal_the_step_hands_it_to_the_landing(self):
         # merged by a person: never red, never back to the build; the step says `merged`, which its flow routes on
@@ -227,7 +235,7 @@ class CliTests(unittest.TestCase):
             red, again = (pr(checks=(Check("Tests", True, "failure", at),)) for at in ("t1", "t2"))
             (out / "checks.md").unlink()
             self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], TEMPFAIL)  # its re-run asked: not yet
-            self.assertEqual(self.run_cli(FakeForge(again), "checks", "7")[0], 1)
+            self.assertEqual(self.run_cli(FakeForge(again, reran=True), "checks", "7")[0], 1)
             self.assertFalse((out / "checks.md").exists())  # only a pass is kept: red goes back to the build
 
     def test_red_checks_name_the_head_they_failed_on_as_a_fact_for_the_steps_cause(self):
@@ -236,7 +244,7 @@ class CliTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {"FACTORY_OUT": str(self.repo / "out"), "FACTORY_RESULT": str(result)}):
             self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], 0)  # its re-run asked: the step waits
             self.assertNotIn("facts", json.loads(result.read_text()))
-            self.assertEqual(self.run_cli(FakeForge(again), "checks", "7")[0], 1)
+            self.assertEqual(self.run_cli(FakeForge(again, reran=True), "checks", "7")[0], 1)
         self.assertEqual(json.loads(result.read_text())["facts"], {"head": HEAD})
 
 
@@ -285,6 +293,21 @@ class ChecksTests(unittest.TestCase):
         code, said = run_checks(forge, out=Path(str(self.out) + "2"))
         self.assertEqual((code, forge.calls.count("rerun-failed")), (1, 1))  # red again: it counts, with the log
         self.assertIn("running the failed jobs again, once", said)
+        self.assertEqual(json.loads((Path(str(self.out) + "2") / checks.ASKED).read_text()),
+                         {HEAD: {"since": None}})  # the file keeps only the wait: whether it was re-run is CI's
+
+    def test_by_hand_with_no_folder_a_red_head_is_re_run_once_however_often_it_is_read(self):
+        red = pr(checks=(Check("Tests", True, "failure", "t1"), Check("CI OK", True, "failure", "t1")))
+        forge = FakeForge(red)  # its re-run asked, CI's record says so: the next read by hand counts it
+        codes = [checks.check_once(forge, 7, POLICY, lambda line: None, lambda head: "log")[0] for _ in range(2)]
+        self.assertEqual((codes, forge.calls), ([None, 1], ["rerun-failed"]))
+
+    def test_a_re_run_that_still_goes_is_waited_on_and_none_more_is_asked(self):
+        red = pr(checks=(Check("Tests", True, "failure", "t1"),))
+        forge = FakeForge(red, reran=None)
+        self.assertEqual((run_checks(forge)[0], forge.calls), (None, []))
+        forge = FakeForge(red, reran=ForgeError("offline"))  # never a guessed answer
+        self.assertEqual((run_checks(forge)[0], forge.calls), (TEMPFAIL, []))
 
     def test_red_checks_hand_back_the_failed_jobs_log_and_exit_1(self):
         red = pr(checks=(Check("Tests", True, "failure"), Check("CI OK", True, "failure")))
@@ -627,6 +650,18 @@ class GitHubTests(unittest.TestCase):
         forge, runner = self.forge({("gh", "run", "list"): (0, runs), ("gh", "run", "rerun"): (0, "")})
         self.assertTrue(forge.rerun_failed(HEAD))
         self.assertEqual([c[3] for c in runner.calls if "rerun" in c], ["1", "2"])
+
+    def test_whether_a_head_was_re_run_is_read_from_its_runs_attempts(self):
+        first = {"attempt": 1, "status": "completed"}
+        for runs, reran in (([first], False), ([], False),
+                            ([first, {"attempt": 2, "status": "completed"}], True),
+                            ([first, {"attempt": 2, "status": "in_progress"}], None)):  # a re-run goes: not read yet
+            forge, runner = self.forge({("gh", "run", "list"): (0, runs)})
+            with self.subTest(runs=runs):
+                self.assertIs(forge.reran(HEAD), reran)
+                self.assertIn("attempt,status", runner.calls[0])
+        with self.assertRaises(ForgeError):
+            self.forge({})[0].reran(HEAD)
 
     def test_a_commits_checks_and_the_labelled_pull_requests_are_read(self):
         forge, _ = self.forge({

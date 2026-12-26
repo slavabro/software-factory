@@ -147,6 +147,14 @@ class GitHubForge:
     def rerun_failed(self, head: str) -> bool:
         return self._rerun(head, FAILED_CONCLUSIONS)
 
+    def reran(self, head: str) -> bool | None:
+        runs = gh.every(lambda limit: self._run("run", "list", "--commit", head, "--limit", str(limit), "--json",
+                                                    "attempt,status") or [])
+        again = [r for r in runs or [] if int(r.get("attempt") or 1) > 1]
+        if not again:
+            return False
+        return None if any(r.get("status") != "completed" for r in again) else True
+
     def listen(self, url: str) -> list[str] | None:
         if not url.startswith(LISTENED):
             return None

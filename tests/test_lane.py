@@ -83,6 +83,9 @@ class Forge:
         self.calls.append(("rerun-world", self.owner(head)))
         return True
 
+    def reran(self, head):
+        return any(c[0] in ("rerun", "rerun-world") and c[1] == self.owner(head) for c in self.calls)
+
     def labelled(self, label):
         return tuple(n for n, ls in sorted(self.labels.items()) if label in ls and self.prs[n].state == "OPEN")
 

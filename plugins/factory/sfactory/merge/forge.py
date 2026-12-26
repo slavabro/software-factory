@@ -38,6 +38,10 @@ class Forge(Protocol):
     def rerun_failed(self, head: str) -> bool:
         """Re-run the failed jobs of every run of `head` that failed, whatever ended it; True when the forge took one."""
 
+    def reran(self, head: str) -> bool | None:
+        """Whether CI already ran a run of `head` again (a run on its second attempt or more): True when every such
+        run has finished, None while one still goes, False when none was. Raises ForgeError."""
+
     def listen(self, url: str) -> list[str] | None:
         """The command that streams the pull request's events as they happen, one JSON object a line, saying on
         stderr each time it attaches; None when this forge has no such stream (the engine's poll is then the net)."""
