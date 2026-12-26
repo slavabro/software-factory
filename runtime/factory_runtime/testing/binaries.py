@@ -9,7 +9,8 @@ finds the versioned file there and downloads only what is missing.
 
 `provision()` is the one download, made ahead, where there is network (a project's worktree setup runs outside the box):
 `python -m factory_runtime.testing.binaries provision`. `check()` is what a box probe runs: both executables for this SDK
-version are there and can be executed from where the test runs. Standard library only, apart from the SDK it prepares for.
+version are there and can be executed from where the test runs. Standard library only, apart from the SDK it prepares for
+and the runtime's one liveness bound (TemporalSettings).
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
+
+from factory_runtime.temporal.settings import TemporalSettings
 
 
 def directory() -> Path:
@@ -42,7 +45,8 @@ def check() -> list[str]:
             problems.append(f"{path} is missing: run `python -m factory_runtime.testing.binaries provision` where there is network")
             continue
         try:
-            subprocess.run([str(path), "--version"], capture_output=True, timeout=20)  # any exit status: it started
+            # any exit status: it started; the liveness bound turns one that never answers into a failure
+            subprocess.run([str(path), "--version"], capture_output=True, timeout=TemporalSettings.heartbeat_timeout_seconds)
         except (OSError, subprocess.SubprocessError) as e:
             problems.append(f"{path} cannot be run from here: {e}")
     return problems

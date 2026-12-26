@@ -10,12 +10,14 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
+from factory_runtime.temporal.settings import TemporalSettings
 from factory_runtime.testing import servers
 from factory_runtime.testing.servers import Proc, Record, leftovers
 
@@ -148,6 +150,38 @@ class KilledTestRunTest(unittest.TestCase):
         self.assertFalse(list(self.where.glob("*.json")))  # its record is gone too
 
 
+class StopTest(unittest.TestCase):
+    """A server is stopped by SIGTERM, and by SIGKILL when it ignores that for the liveness bound; each wait ends when
+    the OS says it exited, never after a look on a timer."""
+
+    def child(self, on_term: str) -> subprocess.Popen[str]:
+        """A process that does `on_term` on SIGTERM, reaped by a thread as launchd reaps an orphan."""
+        code = (f"import signal, sys, time; signal.signal(signal.SIGTERM, {on_term}); print(flush=True); "
+                "time.sleep(300)")
+        child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: _kill(child.pid))
+        assert child.stdout is not None
+        self.addCleanup(child.stdout.close)
+        child.stdout.readline()  # its handler is set from here
+        threading.Thread(target=child.wait, daemon=True).start()
+        return child
+
+    def stop(self, child: subprocess.Popen[str]) -> bool:
+        with mock.patch.object(servers.time, "sleep", side_effect=AssertionError("a look on a timer")), \
+                mock.patch.object(TemporalSettings, "heartbeat_timeout_seconds", 1):
+            return servers.stop(servers.processes()[child.pid])
+
+    def test_a_server_that_takes_a_moment_to_leave_on_sigterm_is_stopped_at_its_exit(self):
+        child = self.child("lambda *_: (time.sleep(0.5), sys.exit(3))")  # its own wind-down: not one a stop chooses
+        self.assertTrue(self.stop(child))
+        self.assertEqual(child.wait(), 3)
+
+    def test_a_server_that_ignores_sigterm_is_killed_once_the_bound_passes(self):
+        child = self.child("signal.SIG_IGN")
+        self.assertTrue(self.stop(child))
+        self.assertEqual(child.wait(), -signal.SIGKILL)
+
+
 def _kill(pid: int) -> None:
     try:
         os.kill(pid, signal.SIGKILL)
@@ -174,7 +208,7 @@ class StartWaitTest(unittest.TestCase):
         return seen
 
     def test_both_kinds_wait_start_wait_and_a_caller_may_choose_another(self):
-        self.assertGreaterEqual(servers.START_WAIT, timedelta(seconds=30))
+        self.assertEqual(servers.START_WAIT, timedelta(seconds=TemporalSettings.heartbeat_timeout_seconds))  # the one bound
         for name, start, key in (("local_env", "start_local", "dev_server_startup_timeout"),
                                  ("time_skipping_env", "start_time_skipping", "test_server_startup_timeout")):
             with self.subTest(env=name):

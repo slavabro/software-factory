@@ -26,8 +26,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import select
 import signal
 import subprocess
+import sys
 import time
 from dataclasses import asdict, dataclass
 from datetime import timedelta
@@ -42,15 +44,15 @@ from temporalio.common import SearchAttributeKey
 from temporalio.testing import WorkflowEnvironment
 
 from factory_runtime.temporal.converter import data_converter
+from factory_runtime.temporal.settings import TemporalSettings
 
 SERVER_NAME = re.compile(r"temporal-(?:test-server-)?sdk-[a-z]+-[0-9][0-9A-Za-z.\-]*(?:\.exe)?")
 REAPERS = {"launchd", "systemd", "init"}  # where an orphan is re-parented: its test run is gone
-# how long a server may take to start: the SDK's 5 s fails on a busy machine. A liveness bound on a server that never
-# answers: the SDK's start spawns it and only polls its port until this ends (its one start failure is "ephemeral server
-# at <addr> did not start within <wait>", sdk-core's ephemeral_server), so neither readiness nor the process exiting
-# can end the wait sooner (tests/values_allowlist/test-support.toml keeps it, with that area's mechanism)
-START_WAIT = timedelta(seconds=60)
-STOP_WAIT = 5.0  # seconds a server has to exit on SIGTERM before SIGKILL
+# how long a server may take to start: the one liveness bound (TemporalSettings.heartbeat_timeout_seconds), since the
+# SDK's 5 s fails on a busy machine. The SDK's start spawns the server and only polls its port until this ends (its one
+# start failure is "ephemeral server at <addr> did not start within <wait>", sdk-core's ephemeral_server), so neither
+# readiness nor the process exiting can end the wait sooner: the bound turns a server that never answers into a failure
+START_WAIT = timedelta(seconds=TemporalSettings.heartbeat_timeout_seconds)
 WATCH = """
 owner=$1 server=$2
 while kill -0 "$owner" 2>/dev/null && kill -0 "$server" 2>/dev/null; do sleep 1; done
@@ -158,9 +160,37 @@ def _gone(pid: int, started: str) -> bool:
     return p is None or p.started != started
 
 
+def _exits(p: Proc, within: float) -> bool:
+    """Whether `p` is gone, once the OS says it exited (a pidfd on Linux, kqueue's exit note on macOS and the BSDs) or
+    `within` seconds pass first; never a look on a timer."""
+    if _gone(p.pid, p.started):
+        return True
+    try:
+        if sys.platform == "linux":
+            fd = os.pidfd_open(p.pid)
+            try:
+                exited = bool(select.select([fd], [], [], within)[0])
+            finally:
+                os.close(fd)
+        else:
+            kq = select.kqueue()
+            try:
+                exited = bool(kq.control([select.kevent(
+                    p.pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                    fflags=select.KQ_NOTE_EXIT)], 1, within))
+            finally:
+                kq.close()
+    except ProcessLookupError:  # it exited between the look and the watch
+        return True
+    return exited or _gone(p.pid, p.started)  # exited: gone, even before whoever reaps it has
+
+
 def stop(p: Proc) -> bool:
-    """SIGTERM, up to STOP_WAIT seconds, then SIGKILL; only while the pid is still the same process."""
-    for sig, wait in ((signal.SIGTERM, STOP_WAIT), (signal.SIGKILL, 2.0)):
+    """SIGTERM, then SIGKILL if it has not exited within the liveness bound; only while the pid is still the same
+    process. Each wait ends when the OS says it exited (`_exits`); the bound turns a process that never does (one stuck
+    in the kernel, which even SIGKILL waits for) into a failure."""
+    bound = TemporalSettings.heartbeat_timeout_seconds
+    for sig in (signal.SIGTERM, signal.SIGKILL):
         if _gone(p.pid, p.started):
             return True
         try:
@@ -169,11 +199,8 @@ def stop(p: Proc) -> bool:
             return True
         except PermissionError:
             return False
-        deadline = time.monotonic() + wait
-        while time.monotonic() < deadline:
-            if _gone(p.pid, p.started):
-                return True
-            time.sleep(0.2)
+        if _exits(p, bound):
+            return True
     return _gone(p.pid, p.started)
 
 
