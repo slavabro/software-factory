@@ -51,7 +51,8 @@ SDLC = FACTORY / "sdlc"
 CODE = [FACTORY / "sfactory", ROOT / "engine" / "engine", ROOT / "runtime" / "factory_runtime"]
 ALLOWLIST = Path(__file__).with_name("values_allowlist")  # one file per area
 # Areas whose numbers are all gone, by file and name: neither comes back (the allowlist only shrinks)
-CLOSED = {"caps-and-views": "Caps, sizes and what a view shows", "test-support": "Test support and sample data"}
+CLOSED = {"caps-and-views": "Caps, sizes and what a view shows", "test-support": "Test support and sample data",
+          "slow-and-usual": "Slow and usual"}
 # Code whose numbers decide nothing the system does, each with why: not scanned
 ILLUSTRATION = {
     "engine/engine/desk/samples.py": "the sample data a page is opened with to look at it (desk/preview.py) or test it: "
@@ -61,6 +62,7 @@ ILLUSTRATION = {
 # Where a person's settings are declared: a field there may be a chosen value, with its reason.
 SETTINGS = [FACTORY / "sfactory" / p for p in (
     "config.py", "costconfig.py", "supportsettings.py", "branches/settings.py", "ci/settings.py",
+    "ci/suites.py",  # a test suite's `[ci.suites.<name>]` (Suite): its shard budget and the most at once
     "deploy/settings.py", "look/settings.py", "machine/settings.py", "merge/settings.py", "tasks/settings.py",
     "engine.py")] + [  # engine.py: engine.toml's keys its own processes read (Shared)
     ROOT / "engine" / "engine" / "settings.py",
