@@ -124,6 +124,15 @@ class ClaudeStreamTest(unittest.TestCase):
             with self.subTest(lines=lines[0][:60]):
                 self.assertEqual(self.read(*lines).boxed, ())
 
+    def test_sqlites_refusal_in_a_failed_command_is_a_box_refusal_and_elsewhere_is_not(self):
+        said = "sqlite3.OperationalError: unable to open database file"
+        got = self.read(shell("1", "python -m unittest tests.test_desk"), answer("1", said, True))
+        self.assertEqual(len(got.boxed), 1)
+        for lines in ([shell("1", "echo hi"), answer("1", said, False)],  # a passing command printed it
+                      [event("assistant", {"type": "text", "text": said})]):  # the agent's own words
+            with self.subTest(lines=lines[0][:60]):
+                self.assertEqual(self.read(*lines).boxed, ())
+
     def test_a_failed_test_run_that_printed_the_refusal_many_times_is_one_note(self):
         noisy = "\n".join(f"PermissionError: [Errno 1] Operation not permitted: 'ps' ({n})" for n in range(80))
         got = self.read(shell("1", "python -m unittest"), answer("1", noisy, True))

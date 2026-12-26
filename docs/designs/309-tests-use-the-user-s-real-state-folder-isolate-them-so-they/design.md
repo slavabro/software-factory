@@ -1,6 +1,6 @@
 # #309: Tests use the user's real state folder: isolate them so they run inside an agent's box
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -97,11 +97,11 @@ Fixtures reused: `shell`, `answer`, `event` of `tests/test_agentresult.py`.
 
 ## Implementation Checklist
 
-1. Modify `plugins/factory/sfactory/agentresult.py`: add the second pattern to the `claude-stream` row.
-2. Modify `tests/test_agentresult.py`: add the test above.
-3. Modify `engine/tests/__init__.py`: export `IN_A_RUN`.
-4. Modify `engine/tests/test_desk.py`: import `IN_A_RUN` and skip the deploy-lock test inside a run.
-5. Run the tests named in Testing Approach (`python3 -m unittest tests.test_agentresult`; `cd engine && python -m unittest tests.test_isolation tests.test_desk`) and fix what they report.
+1. [x] Modify `plugins/factory/sfactory/agentresult.py`: add the second pattern to the `claude-stream` row.
+2. [x] Modify `tests/test_agentresult.py`: add the test above.
+3. [x] Modify `engine/tests/__init__.py`: export `IN_A_RUN`.
+4. [x] Modify `engine/tests/test_desk.py`: import `IN_A_RUN` and skip the deploy-lock test inside a run.
+5. [x] Run the tests named in Testing Approach (`python3 -m unittest tests.test_agentresult`; `cd engine && python -m unittest tests.test_isolation tests.test_desk`) and fix what they report.
 
 ## Acceptance Criteria
 
@@ -114,3 +114,4 @@ Fixtures reused: `shell`, `answer`, `event` of `tests/test_agentresult.py`.
 - [x] The four Desk tests and the Temporal timeout: the person said to start from PR #720's verified finding. Decision: no change to them; they did not reproduce. A Temporal start that recurs slow in the box is a separate task.
 - [ ] The earlier review dropped the sqlite signature because the text carries no path or errno, so it also appears when a folder was never made (a real bug). The person's feedback asks for it. Recommended: add it as asked, scoped to a failed shell result, because the digest only names the command once as a note and the gate step outside the box stays the authority.
 - [ ] PR #720 is closed as superseded by this run's PR (a human or the flow does it, not this design).
+- [ ] The build saw `SafetyTest.test_two_deploys_at_once_start_one` (`engine/tests/test_desk.py`) fail now and then: two of four parallel deploys answered 303 (`[303, 303, 409, 409]`). It does the same on the base commit (a5d46f7, 1 of 8 runs by name), the deploy lock is a file lock (`sfactory/engine.py` `deploy_running`), not the process table, and this change does not touch that path. Recommended: a separate task for the race between the Desk's lock probe and the deploy taking the lock; no change here (the design keeps to its four files).
