@@ -155,9 +155,9 @@ Reuse `FakeForge`, `run_checks`, `pr`, `ok`.
 
 ## Acceptance Criteria
 
-- [ ] `checks.check_once` with `out=None` called twice on a red head asks for one rerun (test 1).
-- [ ] `Forge.reran` exists in `forge.py` and `GitHubForge.reran` reads `attempt` from `gh run list`.
-- [ ] `checks-asked.json` no longer holds `red` or `world` counters.
+- [x] `checks.check_once` with `out=None` called twice on a red head asks for one rerun (test 1).
+- [x] `Forge.reran` exists in `forge.py` and `GitHubForge.reran` reads `attempt` from `gh run list`.
+- [x] `checks-asked.json` no longer holds `red` or `world` counters.
 
 ## Open Questions
 
