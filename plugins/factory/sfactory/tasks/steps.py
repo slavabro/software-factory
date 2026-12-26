@@ -578,7 +578,7 @@ def _moving(env: Mapping[str, str], cwd: Path, dry_run: bool) -> str:
     except (OSError, ValueError) as e:
         raise StepError(str(e)) from None
     lines: list[str] = []
-    done = migrate.run(tracker, entries, dry_run=dry_run, pace=0 if dry_run else MOVE_PACE, say=lines.append)
+    done = migrate.run(tracker, entries, dry_run=dry_run, say=lines.append)  # paced as the tracker asks
     if not dry_run:  # the board shows them at once; the feed's next full read agrees
         TaskStore().apply(run.project, tracker.where(), tracker.tasks(), buckets=tracker.buckets())
     word = "would make" if dry_run else "made"
@@ -680,7 +680,6 @@ def intake_create(env: Mapping[str, str], cwd: Path) -> str:
     return f"{task.key} {task.title}: created"
 
 
-MOVE_PACE = 1.0  # seconds between writes: trackers rate-limit creation (GitHub's secondary limits)
 STEPS = {"apply": apply, "start": start, "scope": scope, "widened": widened, "review-files": review_files,
          "review-kept": review_kept, "design-unasked": design_unasked, "approved": approved, "file-tasks": file_tasks,
          "close": close, "move-check": move_check, "move": move, "intake-context": intake_context,

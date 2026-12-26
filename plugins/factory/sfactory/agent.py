@@ -8,7 +8,7 @@ how the URL is reached (a LAN, Tailscale, a VPN, a Cloudflare private network) i
 
     factory fleet join URL --as ID --code CODE [--label LABEL]   join, keep the token, report once
     factory fleet report                                         report once now
-    factory fleet agent                                          report every minute (what its service runs)
+    factory fleet agent                                          report each liveness beat (what its service runs)
     factory fleet login TOKEN                                    keep a person's API token for get and do
     factory fleet get PATH [key=value …]                         any read, from the control plane, as JSON
     factory fleet do ACTION [key=value …] [--preview]            any action, through the control plane
@@ -35,7 +35,16 @@ from . import tls
 
 TOKEN = install.CONFIG_DIR / "machine.token"
 API_TOKEN = install.CONFIG_DIR / "api.token"  # a person's token (factory engine token new … on the control plane)
-EVERY = 60  # seconds between reports
+# A report each liveness bound's beat: the slowest pace that keeps every window of the bound (engine.toml's
+# `heartbeat_timeout_seconds`) holding one, as a worker's heartbeats do, so a machine that reports is never read as
+# silent (the Desk's `machine.report` reading goes stale only past the bound).
+# source: temporalio 1.38.0 worker/_worker.py, `default_heartbeat_throttle_interval` (heartbeat timeout * 0.8)
+THROTTLE = 0.8
+
+
+def every() -> float:
+    """Seconds between reports: the liveness bound's beat, read at each report (a change holds from the next)."""
+    return install.shared().heartbeat_timeout_seconds * THROTTLE
 
 
 class AgentError(Exception):
@@ -176,7 +185,7 @@ def main(argv: list[str]) -> int:
     j.add_argument("--label", default="")
     j.add_argument("--no-service", action="store_true", help="don't install the agent's service (report by hand)")
     sub.add_parser("report", help="report to the control plane once")
-    sub.add_parser("agent", help="report every minute (its service's command)")
+    sub.add_parser("agent", help="report each liveness beat (its service's command)")
     sub.add_parser("leave", help="stop this machine's agent and forget its token (remove it on the control plane)")
     lg = sub.add_parser("login", help="keep a person's API token (factory engine token new NAME --scope act --kind person)")
     lg.add_argument("token")
@@ -192,7 +201,7 @@ def main(argv: list[str]) -> int:
         if a.cmd == "join":
             joined = join(a.url, a.machine, a.code, a.label)
             report_once()
-            service = "" if a.no_service else f" Its agent reports every minute ({install.start_agent()})."
+            service = "" if a.no_service else f" Its agent reports each liveness beat ({install.start_agent()})."
             print(f"joined as {joined['id']} ({joined['label']}), reporting to {a.url}.{service} Its roles are chosen "
                   "on the control plane (the Fleet page, or factory engine fleet set).")
             return 0
@@ -213,7 +222,7 @@ def main(argv: list[str]) -> int:
             TOKEN.unlink(missing_ok=True)
             print("this machine's token is forgotten; remove it on the control plane (the Fleet page)")
             return 0
-        while True:  # the agent: a failed report is said and tried again next minute; a removed machine stops
+        while True:  # the agent: a failed report is said and tried again next beat; a removed machine stops
             try:
                 report_once()
             except Rejected as e:
@@ -222,7 +231,7 @@ def main(argv: list[str]) -> int:
                 return 0  # a clean stop: its service restarts it only after a failure
             except AgentError as e:
                 print(f"factory fleet agent: {e}", file=sys.stderr, flush=True)
-            time.sleep(EVERY)
+            time.sleep(every())
     except AgentError as e:
         print(f"factory fleet: {e}", file=sys.stderr)
         return 1

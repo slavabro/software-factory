@@ -261,12 +261,18 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         got = await self.roll(World(unknown="production/internal"))
         self.assertEqual(got.outcome, "done")
 
-    async def test_a_wave_with_no_yes_within_a_week_stops(self):
+    async def test_a_wave_waits_for_its_yes_like_any_persons_wait_with_no_clock_to_end_it(self):
         world = World(asks=True)
         handle = await self.start(world)
-        got = await self.feed(handle, world)
-        self.assertEqual(got.outcome, "stopped")
-        self.assertIn("had no yes within 7 days", got.says)
+        while (await handle.query(RolloutWorkflow.progress)).doing != "waiting":
+            await self.env.sleep(60)
+            world.turn()
+            await handle.signal(RolloutWorkflow.look)
+        await self.env.sleep(30 * 86400)  # past any clock a wave once had
+        still = await handle.query(RolloutWorkflow.progress)
+        self.assertEqual((still.outcome, still.doing, still.wave), ("running", "waiting", 2))
+        await handle.signal(RolloutWorkflow.approve, 2)
+        self.assertEqual((await self.feed(handle, world)).outcome, "done")
 
     async def test_a_wave_whose_gate_asks_waits_for_a_yes_to_that_wave(self):
         world = World(asks=True)

@@ -5,7 +5,6 @@ Run: python3 -m unittest discover -s tests"""
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import os
 import sys
@@ -361,8 +360,8 @@ class TheSteps(Base):
             self.assertEqual(dispatch_steps.main(["start"]), 1)
         self.assertIn("factory dispatch start: triage.json:", err.write.call_args_list[0].args[0])
 
-    def passed_over(self, minutes: int = 0) -> dict[str, str]:
-        return dispatch.passed_over(SHOP, DISPATCH, dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=minutes))
+    def passed_over(self) -> dict[str, str]:
+        return dispatch.passed_over(SHOP, DISPATCH)
 
     def test_the_last_triage_says_why_a_task_was_left(self):
         self.assertEqual(self.passed_over(), {})  # no triage yet
@@ -370,7 +369,6 @@ class TheSteps(Base):
                   refused={"2": "no free slot"})
         self.assertEqual(self.passed_over(), {"1": "it could not start: see dispatch's last run", "2": "no free slot",
                                               "3": "passed over: after 1"})
-        self.assertEqual(self.passed_over(24 * 60 + 1), {})  # a day later it says nothing
         began = runlog.start(SHOP, "", MAIN, target="task", subject="1")
         runlog.finish(began.id, "failed")
         self.assertEqual(sorted(self.passed_over()), ["2", "3"])  # it started: its failure is the board's to say

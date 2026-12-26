@@ -578,26 +578,24 @@ class LandedTests(Sandbox):
         self.assertEqual((by["engineering"].open, by["engineering"].open_cost, by["engineering"].no_task_cost), (1, 7, 2))
         self.assertEqual((by["engineering"].unchecked, by["quality"].landed_cost), (1, 5))
 
-    def test_merged_branches_are_asked_once_and_cached(self):
+    def test_merged_branches_are_kept_and_each_read_asks_only_from_the_newest_kept(self):
         calls = []
         gh = lambda root, since: calls.append((root, since)) or [{"headRefName": "t-1", "number": 3, "mergedAt": "2026-11-01"}]  # noqa: E731
         self.assertEqual(cost.merged_branches("/shop", gh=gh), {"t-1"})
         self.assertEqual(cost.merged_branches("/shop", gh=gh), {"t-1"})
-        self.assertEqual(calls, [("/shop", "")])
+        self.assertEqual(calls, [("/shop", ""), ("/shop", "2026-11-01")])  # no window: a merge since is never shown late
         self.assertIsNone(cost.merged_branches("/blog", gh=lambda root, since: None))  # gh can't tell: not checked
 
     def test_a_later_read_asks_only_what_merged_since_the_last_and_keeps_the_rest(self):
         """Work scales with what changed: the second read asks from the day of the first, and adds to what is kept."""
-        first = dt.datetime(2026, 11, 2, tzinfo=dt.timezone.utc)
         asked = []
 
         def gh(root, since):
             asked.append(since)
             return [{"headRefName": "t-1", "number": 3, "mergedAt": "2026-11-01"}] if not since else \
                 [{"headRefName": "t-2", "number": 4, "mergedAt": "2026-11-05"}]
-        cost.merged_branches("/shop", now=first, gh=gh)
-        later = first + dt.timedelta(hours=cost.LANDED_REFRESH_HOURS + 1)
-        self.assertEqual(cost.merged_branches("/shop", now=later, gh=gh), {"t-1", "t-2"})
+        cost.merged_branches("/shop", gh=gh)
+        self.assertEqual(cost.merged_branches("/shop", gh=gh), {"t-1", "t-2"})
         self.assertEqual(asked, ["", "2026-11-01"])  # the newest merge kept, inclusive: GitHub's own clock
 
 

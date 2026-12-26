@@ -5,21 +5,25 @@ tracker (tests/tracker_standins.py)."""
 from __future__ import annotations
 
 import dataclasses
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 import isolation  # noqa: F401,E402 — the user's state is never touched (tests/isolation.py)
 sys.path.insert(0, str(ROOT / "plugins" / "factory"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from sfactory import runner  # noqa: E402
 from sfactory.tasks import port  # noqa: E402
 from sfactory.tasks.model import Change, Draft  # noqa: E402
-from sfactory.tasks.port import NotFound, Refused  # noqa: E402
+from sfactory.tasks.port import NotFound, Refused, TrackerError  # noqa: E402
+from sfactory.tasks.providers import jira as jira_provider  # noqa: E402
 from sfactory.tasks.providers import memory  # noqa: E402
 from sfactory.tasks.providers.github import GitHubTracker  # noqa: E402
 from sfactory.tasks.settings import Kind, TaskSettings  # noqa: E402
@@ -44,6 +48,7 @@ class Contract:
         self.assertIn("create", t.can)
         self.assertEqual(t.check(), [])
         self.assertTrue(t.where())
+        self.assertGreaterEqual(t.pace, 0)  # seconds between a move's writes: the tracker's own, never the caller's
 
     def test_a_created_task_reads_back_with_every_field(self):
         t = self.make()
@@ -304,6 +309,26 @@ class Jira(Contract, unittest.TestCase):
         self.assertEqual(t.update(key, Change({"status": "approved"})).status, "approved")
         self.assertEqual(t.update(key, Change({"status": "in_progress"})).status, "in_progress")
         self.assertEqual(self.fake.issues[key]["status"], "In Progress")
+
+    def test_a_rate_limit_is_waited_out_as_jira_says_never_past_the_liveness_bound(self):
+        t = self.make()
+        self.fake.busy = ["2", str(10 ** 9)]  # one bad header must not stall a move
+        with mock.patch.object(jira_provider.time, "sleep") as slept, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as said:
+            key = t.create(Draft(title="x")).key
+        self.assertIn(key, self.fake.issues)
+        self.assertEqual([c.args[0] for c in slept.call_args_list], [2.0, runner.liveness_bound()])
+        self.assertIn("Retry-After", said.getvalue())
+
+    def test_a_rate_limit_with_no_retry_after_is_said_not_guessed(self):
+        t = self.make()
+        self.fake.busy = ["soon"]
+        with mock.patch.object(jira_provider.time, "sleep") as slept, self.assertRaisesRegex(TrackerError, "429"):
+            t.create(Draft(title="x"))
+        slept.assert_not_called()
+
+    def test_it_paces_no_writes_of_its_own(self):
+        self.assertEqual(self.make().pace, 0)  # Jira says when to wait: its 429 and Retry-After
 
     def tearDown(self):
         os.environ.pop("TEST_JIRA_USER", None)

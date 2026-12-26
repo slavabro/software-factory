@@ -45,8 +45,11 @@ def read(path: Path) -> list[dict[str, Any]]:
     return entries
 
 
-def run(tracker: Tracker, entries: list[dict[str, Any]], *, dry_run: bool = False, pace: float = 1.0,
+def run(tracker: Tracker, entries: list[dict[str, Any]], *, dry_run: bool = False, pace: float | None = None,
         say: Any = print) -> dict[str, int]:
+    """Each entry made once (by its marker), then its links; `pace`: seconds between writes, by default the tracker's
+    own (Tracker.pace)."""
+    pace = tracker.pace if pace is None else pace
     have = {t.marker: t for t in tracker.tasks() if t.marker}
     made = skipped = linked = 0
     keys = {m: t.key for m, t in have.items()}
@@ -90,7 +93,7 @@ def run(tracker: Tracker, entries: list[dict[str, Any]], *, dry_run: bool = Fals
     return {"made": made, "skipped": skipped, "linked": linked}
 
 
-def main(tracker: Tracker, source: Path, *, dry_run: bool, pace: float) -> int:
+def main(tracker: Tracker, source: Path, *, dry_run: bool, pace: float | None = None) -> int:
     try:
         entries = read(source)
     except (OSError, ValueError) as e:

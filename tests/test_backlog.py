@@ -979,9 +979,10 @@ class Steps(unittest.TestCase):
         env = self.env(run, **{"from": str(source)}) | {"FACTORY_OUT": str(self.base / "out")}
         self.assertEqual(steps.move_check(env, self.repo).split(",")[0], "would make 2")
         self.assertEqual(self.tracker.tasks(), [])
-        with mock.patch.object(steps, "MOVE_PACE", 0):
+        with mock.patch.object(migrate.time, "sleep") as slept:
             self.assertTrue(steps.move(env, self.repo).startswith("made 2, linked 1"))
             self.assertIn("skipped 2", steps.move(env, self.repo))
+        self.assertEqual({c.args[0] for c in slept.call_args_list}, {self.tracker.pace})  # the tracker's own pace
         by = {t.marker: t for t in TaskStore().tasks(self.project)}
         self.assertEqual(by["F-2"].blocked_by, (by["F-1"].key,))
         self.assertIn("F-1", (self.base / "out" / "moved.txt").read_text())
@@ -1003,12 +1004,12 @@ class Migrate(unittest.TestCase):
                    {"marker": "F-2", "title": "Child", "parent": "F-1", "blocked_by": ["F-3"], "status": "in_progress"},
                    {"marker": "F-3", "title": "Decided", "kind": "bug", "status": "done"}]
         said: list[str] = []
-        done = migrate.run(self.tracker, entries, pace=0, say=said.append)
+        done = migrate.run(self.tracker, entries, say=said.append)
         self.assertEqual(done, {"made": 3, "skipped": 0, "linked": 1})
         by = {t.marker: t for t in self.tracker.tasks()}
         self.assertEqual((by["F-2"].parent, by["F-2"].blocked_by, by["F-3"].status),
                          (by["F-1"].key, (by["F-3"].key,), "done"))
-        self.assertEqual(migrate.run(self.tracker, entries, pace=0, say=said.append)["skipped"], 3)
+        self.assertEqual(migrate.run(self.tracker, entries, say=said.append)["skipped"], 3)
 
     def test_a_file_with_a_dangling_link_is_refused(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:

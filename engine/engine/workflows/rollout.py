@@ -34,7 +34,6 @@ with workflow.unsafe.imports_passed_through():
     from factory_runtime.process import STEP_RETRY
     from engine.models import RolloutCheck, RolloutInput, RolloutProgress
 
-YES_WITHIN = timedelta(days=7)  # a wave waiting for a person's yes this long: the rollout stops
 FALLEN = ("degraded", "down")  # a debounced health that fails a soak (watch.py WORSE)
 
 
@@ -140,8 +139,7 @@ class RolloutWorkflow:
                     await workflow.execute_activity(
                         "production_waits", args=[inp.project, inp.environment, self._p],
                         retry_policy=STEP_RETRY, summary=f"log that wave {n} waits for a yes")
-                if not await self._waited(lambda: self._yes >= n, YES_WITHIN):
-                    raise Stop("stopped", f"wave {n} had no yes within {YES_WITHIN.days} days")
+                await workflow.wait_condition(lambda: self._yes >= n)  # a person's wait: no clock ends it
             self._doing("asking")
             asked: dict[str, str] = {}
             for key in wave.instances:
@@ -159,13 +157,6 @@ class RolloutWorkflow:
             await self._soak(inp, n, asked, plan.soak_minutes)
             self._p.reached += wave.instances
             self._p.asked = {}
-
-    async def _waited(self, cond: object, within: timedelta) -> bool:
-        try:
-            await workflow.wait_condition(cond, timeout=within)  # type: ignore[arg-type]
-            return True
-        except TimeoutError:
-            return False
 
     async def _held(self, inp: RolloutInput, n: int, asked: dict[str, str]) -> dict[str, RolloutCheck]:
         """What the feed holds of each asked instance (a local read: the engine's own state)."""

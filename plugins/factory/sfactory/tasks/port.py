@@ -59,6 +59,7 @@ class Bucket:
 class Tracker(Protocol):
     kind: str
     can: frozenset[str]
+    pace: float  # seconds a caller that writes many (a move) waits between writes: the tracker's own rule; 0 none
 
     def where(self) -> str:
         """The tracker in words, with where it is (`GitHub Issues · owner/repo`)."""

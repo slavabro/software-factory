@@ -109,7 +109,7 @@ chooses reaches the control plane.
 
 A joined machine runs the **factory agent** (a small service like today's worker loop) that speaks only to the API:
 
-- **It reports** what it observes, every minute: load, its factory build, its CI runners, and its agent sessions'
+- **It reports** what it observes, each liveness beat (the heartbeat bound × 0.8, as a worker beats): load, its factory build, its CI runners, and its agent sessions'
   usage records. Each report goes to the readings store, stamped with the machine and the time. A machine that stops
   reporting reads as silent, with how long.
 - **It pulls work** addressed to it, such as "upgrade the factory on this machine" or "send this run's log", and

@@ -107,6 +107,10 @@ def gh_transport(gh: str = "gh") -> tuple[Rest, Graphql]:
 class GitHubTracker:
     kind = "github"
     can = frozenset({"create", "update", "parent", "blocked_by", "changes", "closes_on_merge", "setup"})
+    # many writes in a row wait a second between each, or GitHub's secondary rate limit refuses them
+    # source: docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api ("wait at least one
+    # second between each request" that creates or changes content)
+    pace = 1.0
 
     def __init__(self, settings: TaskSettings, root: Path, transport: tuple[Rest, Graphql] | None = None,
                  project: str = "") -> None:

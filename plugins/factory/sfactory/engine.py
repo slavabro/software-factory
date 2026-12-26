@@ -691,7 +691,7 @@ def desk_service(build_dir: Path, python: Path) -> hostos.Service:
     )  # fmt: skip
 
 
-AGENT_LABEL = f"{LABEL}.agent"  # a joined machine's factory agent (sfactory/agent.py): reports every minute
+AGENT_LABEL = f"{LABEL}.agent"  # a joined machine's factory agent (sfactory/agent.py): reports each liveness beat (agent.every)
 
 
 def agent_service() -> hostos.Service:

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -107,7 +106,7 @@ def dispatch_flow(settings: EngineSettings, project_id: str) -> str:
 
 def dispatch_passed_over(project_id: str, flow_id: str) -> dict[str, str]:
     """Task -> why the last triage left it, for the strip."""
-    return dict(factory_dispatch.passed_over(project_id, flow_id, datetime.now(timezone.utc)))
+    return dict(factory_dispatch.passed_over(project_id, flow_id))
 
 
 def runnable(view: BoardView, card: Any) -> list[tuple[Any, bool]]:

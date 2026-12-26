@@ -153,7 +153,10 @@ class Environment:
     min_instances: int = 0
     max_instances: int = 0  # 0: no limit
     groups: tuple[Group, ...] = ()
-    silent_after_minutes: int = 15  # not seen this long: silent (rollouts skip it; it doesn't count toward the floor)
+    # not seen this long: silent (rollouts skip it; it doesn't count toward the floor). An instance's deployer checks
+    # in at its own pace, which the factory is never told
+    # chosen: no event says an instance is gone, and a person decides how long a quiet one still counts
+    silent_after_minutes: int = 15
 
     def group(self, label: str) -> Group | None:
         return next((g for g in self.groups if g.label == label), None)
@@ -333,7 +336,7 @@ def _environment(name: str, raw: object, path: Path | str, addressed: bool = Fal
     least, most = _count(raw, "min_instances", path, where), _count(raw, "max_instances", path, where)
     if most and least > most:
         raise _err(path, f"{where}.min_instances", f"more than max_instances ({most})")
-    silent = raw.get("silent_after_minutes", 15)
+    silent = raw.get("silent_after_minutes", Environment.silent_after_minutes)
     if isinstance(silent, bool) or not isinstance(silent, int) or silent < 1:
         raise _err(path, f"{where}.silent_after_minutes", "a whole number of minutes, at least 1")
     groups = []
