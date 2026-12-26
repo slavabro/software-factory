@@ -4,7 +4,7 @@
 
 ## Description
 
-The ask reports 4 Desk tests and 1 Temporal test failing in an agent's box because they use the user's real state folder, and a box refusal ("unable to open database file") the run's digest misses. An earlier run checked it in the box (PR #720): the leak does not reproduce (`~/.local/state/software-factory` is the folder's old name; every engine test already takes its state from the temp folder of `tests/isolation.py`; flow tests pass 150 of 150), and the one test that fails there is the Desk deploy-lock test, which reads the process table the box hides. This change skips that test inside a run, as two tests already do for the same cause, and adds sqlite's `unable to open database file` to the box signatures, with a test.
+The ask reports 4 Desk tests and 1 Temporal test failing in an agent's box because they use the user's real state folder, and a box refusal ("unable to open database file") the run's digest misses. An earlier run checked it in the box (PR #720): the leak does not reproduce (the path the ask names is the state folder under the project's old name; every engine test already takes its state from the temp folder of `tests/isolation.py`; flow tests pass 150 of 150), and the one test that fails there is the Desk deploy-lock test, which reads the process table the box hides. This change skips that test inside a run, as two tests already do for the same cause, and adds sqlite's `unable to open database file` to the box signatures, with a test.
 
 ## Files to Create/Modify
 
