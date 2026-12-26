@@ -138,7 +138,9 @@ your answer.
 **Failures that are the box's, not the change's.** Your box refuses things a project's own tests may need (a port, a folder
 outside the worktree, a cache). The flow's own test step runs after yours, outside the box, and is the authority: it sends the
 run back here if the change is wrong. A failure is the box's when its output says the OS refused it (`Operation not permitted`,
-sqlite's `unable to open database file`, a denied exec): the run's digest names such commands once, and the project lists the ones its gate needs under
+a denied exec), or sqlite's `unable to open database file` when the database the test opens lies outside the folders the box
+may write (the worktree, `$TMPDIR`, the run's outputs); inside them that text is a folder never made, yours to fix. The run's digest names
+such commands once as a note, and the project lists the ones its gate needs under
 `[agent.sandbox] must_run`. Put each in `build.md` as "blocked by the box": the command and the one line it printed. Do not
 re-run a suite to prove it, and do not run on the base what the box refused. Any other failure is yours: fix it. A test that
 fails for another reason in the box, and that you cannot tell is the box's, you run again on the base commit in the same box
