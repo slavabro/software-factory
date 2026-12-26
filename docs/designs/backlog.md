@@ -42,7 +42,7 @@ department or a changed procedure repaints the board; the board itself never dec
 ```
 solo backlog · 61 open · 2 in a flow · 5 in progress by hand · 4 blocked     GitHub Issues · read 20 s ago
 [ Board ] [ List ] [ Plan ]    Search…   Kind ▾  Department ▾  Bucket ▾  Priority ▾  ☐ blocked  ☐ in a flow  ☐ has PR
-Swimlanes: Bucket ▾                                              [ + New task ]        Done, Dropped: last 14 days
+Swimlanes: Bucket ▾                                              [ + New task ]        Done, Dropped: open work's
 ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  OPEN · 61         IN PROGRESS,    ── Review ──────   DONE · 3 of 38    DROPPED · 0
                    NO FLOW · 5     REVIEW · 2
@@ -61,7 +61,7 @@ Swimlanes: Bucket ▾                                              [ + New task 
 - **Columns:** Open; Approved · To do (always shown: drag a card there to approve it, back to Open to un-approve); In
   progress (only when it holds a task no stage can place; a task whose run stopped stays in that run's stage, marked); one column per stage name of
   the flows the project's kinds start (the main flow's order; a flow with a new stage adds it after its neighbour, and
-  a flow run by hand adds its own while it runs); Done; Dropped. Each column is headed with its count. Done and Dropped show the last 14 days and "3 of 38"; the window is a filter.
+  a flow run by hand adds its own while it runs); Done; Dropped. Each column is headed with its count. Done and Dropped show the open work's by default (closed in a bucket still open, or with no bucket since the oldest open task began: by state, no count of days) and "3 of 38"; the window is a filter (the last N days, or ever).
 - **Swimlanes** group cards across all columns: by bucket (the default, in plan order), department, kind, priority,
   or none.
   A lane folds to its header and counts.

@@ -1205,7 +1205,7 @@ class Sweeps(Department):
         self.assertEqual(line.state(service.when), "being handled")  # answered, its next step not yet open
         runlog.finish(run.id, "ok")
         [line] = service.board(self.settings, self.repo, frozenset()).lines or ()
-        self.assertTrue(line.state(service.when).startswith("your answer did not come"), line.state(service.when))
+        self.assertEqual(line.state(service.when), "its question ended with no answer; asked again")
 
     async def test_a_board_that_cannot_be_read_says_its_cases_are_not_known(self) -> None:
         self.took("support.reported", key="bill", title="The bill bounced")

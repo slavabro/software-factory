@@ -26,6 +26,7 @@ else:
 NOW = dt.datetime(2026, 3, 2, 13, 31, tzinfo=dt.timezone.utc)
 MOMENT = dt.timedelta(seconds=1)  # source: signals.stamp writes whole seconds, the least that tells two times apart
 QUIET = dt.timedelta(hours=Policy().reopen_hours)  # a closed case's cause stays that case for this long (the policy's)
+LONG = QUIET + dt.timedelta(minutes=Policy().verify_minutes)  # past every time the policy names: none ends a wait here
 SOON = QUIET - MOMENT  # later, and still within it
 PROJECT = "local/demo"
 
@@ -285,7 +286,7 @@ class SupportCases(_Cases):
 
     def test_a_question_stays_open_until_answered_and_one_whose_run_ended_is_asked_again(self) -> None:
         case = self.asked()
-        self.tick(dt.timedelta(days=365))
+        self.tick(LONG)
         self.assertEqual(self.wakes(), [])  # its run still asks, however long: no time ends it
         self.assertEqual(self.case(case.id).waiting_on, model.PERSON)
         self.run_for(self.only(self.wakes(Facts(ended=frozenset({(case.id, case.run)}))), model.QUESTION))
@@ -367,7 +368,7 @@ class SupportCases(_Cases):
         self.assertEqual([w.case.id for w in self.wakes()], [first.id])
         going = Facts(starting=frozenset({first.id}))  # the run started for it goes on: it holds the one place
         self.assertEqual(self.wakes(going), [])
-        self.tick(dt.timedelta(days=365))
+        self.tick(LONG)
         self.assertEqual(self.wakes(going), [])  # by its run's state: no time takes the place back
         [again] = self.wakes()  # that run ended and never claimed it
         self.assertEqual((again.case.id, again.case.wakes), (first.id, 2))
