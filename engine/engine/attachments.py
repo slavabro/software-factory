@@ -87,14 +87,21 @@ def stage(settings: EngineSettings, value: str, workflow: str = "") -> str:
     images = read(value)
     folder = settings.state / "attachments" / uuid.uuid4().hex
     folder.mkdir(parents=True)
-    (folder / START).write_text(json.dumps({"workflow": workflow, "staged": time.time(),
-                                                   "pending": os.getpid()}))
+    _mark(folder, {"workflow": workflow, "staged": time.time(), "pending": os.getpid()})
     kept = []
     for n, (name, kind, raw) in enumerate(images, 1):
         path = folder / f"{n}{EXTENSION[kind]}"
         path.write_bytes(raw)
         kept.append({"name": name, "type": kind, "size": len(raw), "path": str(path)})
     return json.dumps(kept)
+
+
+def _mark(folder: Path, mark: Mapping[str, object]) -> None:
+    """Write a folder's mark whole or not at all: to a file beside it, swapped in, so a sweep reading it meanwhile sees
+    the old mark or the new one, never a part."""
+    part = folder / (START + ".part")
+    part.write_text(json.dumps(mark))
+    os.replace(part, folder / START)
 
 
 def listed(kept: str) -> list[dict[str, object]]:
@@ -142,7 +149,7 @@ def settle(settings: EngineSettings, data: Mapping[str, str], names: list[str]) 
             try:
                 mark = json.loads((folder / START).read_text())
                 mark.pop("pending", None)
-                (folder / START).write_text(json.dumps(mark))
+                _mark(folder, mark)
             except (OSError, ValueError, AttributeError):
                 continue
 

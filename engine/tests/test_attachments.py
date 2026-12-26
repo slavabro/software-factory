@@ -7,6 +7,7 @@ import base64
 import json
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,6 +36,25 @@ class Images(unittest.TestCase):
             with self.assertRaises(ValueError) as caught:
                 attachments.read(bad)
             self.assertIn(why, str(caught.exception))
+
+    def test_a_mark_is_swapped_in_whole_so_a_reader_never_sees_a_part(self):
+        folder = Path(json.loads(attachments.stage(
+            self.settings, attachments.encode([("a.png", "image/png", PNG)]), "wf"))[0]["path"]).parent
+        seen = []
+        real = Path.write_text
+
+        def write(path, *args, **kwargs):
+            seen.append(path.name)
+            if path.name == attachments.START:  # a write in place would truncate the mark a sweep reads
+                self.fail("the mark was written in place")
+            return real(path, *args, **kwargs)
+
+        data = {"i": json.dumps([{"path": str(folder / "1.png")}])}
+        with unittest.mock.patch.object(Path, "write_text", write):
+            attachments.settle(self.settings, data, ["i"])
+        self.assertTrue(seen)
+        self.assertNotIn("pending", json.loads((folder / attachments.START).read_text()))
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted([attachments.START, "1.png"]))
 
     def test_more_than_a_request_holds_is_refused(self):
         big = PNG + b"z" * hooks.BODY_LIMIT
