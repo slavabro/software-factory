@@ -92,9 +92,9 @@ running server is the rollout check above, on the engine's machine.
 
 ## Acceptance Criteria
 
-- [ ] `engine/infra/docker-compose.yml` has `temporalio/server:1.32.3` and `temporalio/admin-tools:1.32.3` on all three lines, and no 1.32.0 remains.
-- [ ] The PR states the result of the `schema/` diff between v1.32.0 and v1.32.3 (empty).
-- [ ] `tests.test_sfactory` passes.
+- [x] `engine/infra/docker-compose.yml` has `temporalio/server:1.32.3` and `temporalio/admin-tools:1.32.3` on all three lines, and no 1.32.0 remains.
+- [x] The PR states the result of the `schema/` diff between v1.32.0 and v1.32.3 (empty).
+- [x] `tests.test_sfactory` passes.
 
 ## Open Questions
 
