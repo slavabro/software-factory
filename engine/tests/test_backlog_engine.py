@@ -28,6 +28,7 @@ from unittest import mock
 from urllib.parse import urlencode
 
 from temporalio.client import Client
+from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from factory_runtime.temporal import data_converter
 from factory_runtime.testing import local_env
@@ -438,7 +439,7 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             first = await actions.act(self.client, self.settings, PROJECT, "task.capture", given=given, key="once")
             await self.result(first.workflow_id)
             [kept] = folders()  # the run that began keeps its image
-            with self.assertRaises(ops.OpError):  # the same key again: Temporal refuses it, and no run is made
+            with self.assertRaises(WorkflowAlreadyStartedError):  # the same key again: Temporal refuses it, and no run is made
                 await actions.act(self.client, self.settings, PROJECT, "task.capture", given=given, key="once")
             self.assertEqual(folders(), [kept])  # only the refused start's folder went
 
