@@ -1214,7 +1214,8 @@ class TheShippedFlow(unittest.TestCase):
     def test_docs_come_before_the_gate_so_one_gate_judges_the_finished_tree(self):
         self.assertLess(self.IDS.index("docs"), self.IDS.index("gate"))
         docs = next(e for e in flow.plan(self.project(), "feature-delivery") if e["id"] == "docs")
-        self.assertEqual([a["run"] for a in docs["after"]], ["factory skillcheck . --strict"])
+        # it edits the design too: the design's rules first, then the skills it may have changed
+        self.assertEqual([a["run"] for a in docs["after"]], ["factory task step scope", "factory skillcheck . --strict"])
 
     def test_a_project_changes_one_step_with_a_patch_and_the_rest_stays_the_factorys(self):
         cfg = repo_with(self, '[verify]\ncommands = ["true"]\n[ci]\ngate = "Tests"\n', files={

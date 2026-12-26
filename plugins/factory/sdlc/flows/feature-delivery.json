@@ -158,6 +158,10 @@
       "model": "sonnet",
       "after": [
         {
+          "name": "the design holds: it is there, its looks and its scope are declared right, and the task's blockers are links on it",
+          "run": "factory task step scope"
+        },
+        {
           "name": "skills check",
           "run": "factory skillcheck . --strict"
         }
