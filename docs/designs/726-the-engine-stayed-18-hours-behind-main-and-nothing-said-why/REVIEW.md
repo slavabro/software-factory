@@ -1,47 +1,50 @@
 # Review: #726 the engine's silent rescue
 
-**Verdict.** The rescue could stay silent for nine reasons; the fix makes each one a named reason shown on the Desk, the API, the CLI and the feed's message while it holds. It also keeps retired worker logs and stops the repeated `rollout.succeeded`.
+**Verdict.** The rescue could stay silent for ten different reasons; each is now a named reason carried in the delivery feed's own result and shown on the Desk's "engine is older" finding. The likely cause of the 18 hours is fixed too: the rescue judged CI with a default policy instead of the repo's own gate. Retired worker logs are kept, and the repeated `rollout.succeeded` is fixed by remembering rollout ids.
 
 **What you decide**
-- Approve typing the rescue's outcome (one module, one stored verdict, no new setting or page).
-- Approve that the build does not change how the rescue judges CI: the 18 hours cannot be pinned from disk (the log is gone). The likeliest cause is the default CI policy; the first held verdict will name it, and then a follow-up reads the repo's `[ci]` by the source's code.
+- Approve that the first read after this ships takes stock of rollouts once (a rollout appearing in that one minute is not sent), because the old state file cannot tell a widened read from news; the alternative, a store version bump, opens a bigger gap.
+- Approve that the "needs you" line of `reconcile` stays as it is; the finding on the Desk, API and CLI carries the reason.
 
 **Big picture**
-- Every exit of `rescue` returns a reason; only one of eleven values starts a deploy.
-- The Desk's "engine is older" finding gets the reason and what to do; the feed message says it.
-- The worker log of a retired build moves to `logs/retired/` and is removed after the run-log retention.
-- The 100+ events in one second were one read, not one event many times: a widened window made old rollouts look new. A high-water mark fixes the class.
+- No new store: the reason is the delivery feed's `FeedResult.message`, already shown by the Desk, the API and the CLI. The repo's "engine is older" finding adds that message.
+- Eight silent exits, ten causes, twelve typed reasons (the ten, a new `gate`, and `shipping`). One test each, and a test that fails when a reason has none.
+- The cause: the rescue judged CI as if every check gates. It now reads the repo's `[ci] gate` and plumbing with the deploy source's own code (kept per source commit), so a red plumbing check no longer blocks shipping, and a red gating check holds with its reason.
+- The burst was 107 distinct rollouts read in one turn: the state kept 3, the read returned the whole history when it could not find the release before the current one (a fresh build). Rollouts are now told by id, kept for the run-log retention; no start-time mark, no store version bump.
+- A retired build's worker log moves to `logs/retired/`; the existing upkeep pass removes it past `retention_days`.
 
-**Zoom.** Ruled out from disk: a non-descendant (git says it descends), a commit already tried (no deploy record 25 Dec 09:17Z to 26 Dec 06:42Z), head equal to running.
+**Zoom.** Ruled out from disk: a non-descendant, a commit already tried (no deploy record 25 Dec 09:17Z to 26 Dec 06:42Z), head equal to running. What is left, `unpassed` through the default policy, fits "CI green but nothing shipped".
 
 **Open questions:** see the design.
 
 ## New Files
 
 - `engine/engine/rescue.py`
-  `Reason`, `Verdict`, `judge` (the old `rescue` logic, one reason per exit), `keep`/`read` of the verdict, `explain` (the verdict as the finding's words)
+  `Reason`, `Verdict`, `judge` (the old `rescue`, one reason per cause, CI judged by the repo's own gate), `explain` (the feed's message on the "engine behind" finding)
 - `engine/tests/test_rescue.py`
-  contract: one test per reason, each also through the Desk finding; the 25 Dec replay
+  one test per `Reason`; each through the Desk finding; the 25 Dec replay; plumbing red ships, gating red holds
 
 ## Modified Files
 
 - `engine/engine/feedkinds.py`
-  `rescue` and its body leave; `_delivery_read` calls `rescue.run` and puts a held verdict in the feed's message
-- `plugins/factory/sfactory/stores.py`
-  the `rescue` store (the verdict, one JSON file; owner `engine/rescue.py`)
+  `rescue` and its body leave; `_delivery_read` calls `rescue.judge` and puts the verdict's line first in the feed's message
 - `engine/engine/ops.py`
-  `_repo_view` and `reconcile` pass an "engine behind" problem through `rescue.explain`, so the Desk, API, CLI and reconcile say the reason
+  `snapshot` reads the delivery feed's message and passes each repo's problem through `rescue.explain`, so the Desk, API and CLI say the reason
 - `plugins/factory/sfactory/engine.py`
-  `retire` moves the worker log to `logs/retired/` and removes retired logs older than `Shared.retention_days`
+  `source_ci_gate` (the source's code reads the repo's `[ci]`, kept per source commit); `retire` moves the worker log to `logs/retired/`; `prune_retired_logs`
+- `engine/engine/activities/upkeep.py`
+  the upkeep pass (`sweep_test_servers`) calls `prune_retired_logs` at `settings.retention_days`
 - `engine/engine/watch.py`
-  a rollout is news only when it is past the newest one already seen (high-water mark), not whenever it is absent from the last window
+  a rollout is news by its id: told ids are kept (bounded by the retention), a read that widens sends none twice; `watch` passes the retention
 - `engine/tests/test_feeds.py`
-  the `rescue` tests move to `test_rescue.py`; the delivery read test asserts the message
-- `engine/tests/test_production.py`
-  the burst: a window that widens sends no old rollout
+  the `RescueTest` cases move to `test_rescue.py`; the delivery read test asserts the message
+- `engine/tests/test_production_flows.py`
+  same rollout twice is one event; interleaved times both sent; a wide read after a narrow one sends nothing; the bounded-memory test follows the retention
+- `engine/tests/test_flow_engine.py`
+  the upkeep sweep prunes retired worker logs at the settings' retention
 - `tests/test_engine_install.py`
-  `retire` keeps the log, prunes by retention
+  `retire` keeps the log; `prune_retired_logs`; `source_ci_gate` reads the repo's gate with the source's code and is kept per source commit
 - `docs/designs/engine.md`
-  the rescue paragraph (D-52) says the verdict and its reasons; production events say the high-water mark
+  the rescue paragraph (D-52): the reasons, the repo's own CI gate, the message; production events: told ids; retired logs
 
-Totals: 2 new, 9 modified, 0 deleted
+Totals: 2 new, 10 modified, 0 deleted
