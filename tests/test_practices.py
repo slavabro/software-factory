@@ -461,8 +461,8 @@ class ShippedPractices(unittest.TestCase):
         self.assertTrue(found)
         for name, practice in found.items():
             with self.subTest(practice=name):
-                self.assertLessEqual(practice.lines, practices.MAX_LINES)
-                self.assertLessEqual(len(practice.digest), practices.MAX_DIGEST)
+                self.assertLessEqual(practice.lines, practices.LIMITS.lines)
+                self.assertLessEqual(len(practice.digest), practices.LIMITS.digest)
 
     def test_every_rule_has_a_check_that_names_it(self):
         for name, practice in practices.shipped().items():
@@ -473,15 +473,14 @@ class ShippedPractices(unittest.TestCase):
                     self.assertTrue(rule in checks or f"`{short}`" in checks or f"`{short}" in checks or f"{name}.{short}" in checks,
                                     f"{rule} has no design check or sign in a diff that names it")
 
-    def test_a_listed_description_says_when_and_is_third_person_and_short(self):
+    def test_a_listed_description_says_when(self):  # its length counts toward the whole listing: skillcheck's SC019
         for name, practice in practices.shipped().items():
             with self.subTest(practice=name):
-                self.assertLessEqual(len(practice.description), practices.MAX_LISTED)
                 self.assertIn("Use ", practice.description)
 
     def test_the_description_rules_are_enforced(self):
         for desc, said in (("Rules for widgets.", "Use when"), ("You should use widgets. Use when changing them.", "third person"),
-                           ("Use when " + "x" * 300, "at most 300")):
+                           ("Use when " + "x" * practices.MAX_DESCRIPTION, "one to 1024")):
             problems = practices.load_dir(folder(description=desc), "practice-widgets", "factory", "w")[1]
             self.assertTrue(any(said in p for p in problems), (desc[:30], problems))
 

@@ -52,7 +52,9 @@ CODE = [FACTORY / "sfactory", ROOT / "engine" / "engine", ROOT / "runtime" / "fa
 ALLOWLIST = Path(__file__).with_name("values_allowlist")  # one file per area
 # Areas whose numbers are all gone, by file and name: neither comes back (the allowlist only shrinks)
 CLOSED = {"caps-and-views": "Caps, sizes and what a view shows", "test-support": "Test support and sample data",
-          "slow-and-usual": "Slow and usual", "schedules": "Flow schedules"}
+          "slow-and-usual": "Slow and usual", "schedules": "Flow schedules",
+          "engine-waits": "Engine waits that stand for a signal, a build or a write",
+          "crash-and-stop": "Crash and stop bounds", "outside-calls": "Calls to outside systems"}
 # Code whose numbers decide nothing the system does, each with why: not scanned
 ILLUSTRATION = {
     "engine/engine/desk/samples.py": "the sample data a page is opened with to look at it (desk/preview.py) or test it: "
@@ -64,7 +66,8 @@ SETTINGS = [FACTORY / "sfactory" / p for p in (
     "config.py", "costconfig.py", "supportsettings.py", "branches/settings.py", "ci/settings.py",
     "ci/suites.py",  # a test suite's `[ci.suites.<name>]` (Suite): its shard budget and the most at once
     "deploy/settings.py", "look/settings.py", "machine/settings.py", "merge/settings.py", "tasks/settings.py",
-    "engine.py")] + [  # engine.py: engine.toml's keys its own processes read (Shared)
+    "engine.py",  # engine.py: engine.toml's keys its own processes read (Shared)
+    "practices.py")] + [  # practices.py: how much a shipped practice may hold (Limits)
     ROOT / "engine" / "engine" / "settings.py",
     ROOT / "engine" / "engine" / "readings.py",  # each reader's fresh: engine.toml's [readings."<kind>"] default
     ROOT / "runtime" / "factory_runtime" / "temporal" / "settings.py",  # a product's Temporal settings (TemporalSettings)
@@ -191,14 +194,24 @@ class _Scan(ast.NodeVisitor):
     def visit_Lambda(self, node: ast.Lambda) -> None:
         self._scoped(node, "function")
 
+    @classmethod
+    def _unpacked(cls, target: ast.expr, value: ast.expr) -> list[tuple[ast.expr, ast.expr]]:
+        """Each name an assignment gives and the value it gets: `READ, WRITE = 60, 120` gives each its own."""
+        if (isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List))
+                and len(target.elts) == len(value.elts) and not any(isinstance(e, ast.Starred) for e in target.elts)):
+            return [p for t, v in zip(target.elts, value.elts) for p in cls._unpacked(t, v)]
+        return [(target, value)]
+
     def _assigned(self, node: ast.Assign | ast.AnnAssign, targets: list[ast.expr]) -> None:
-        value = node.value
-        if value is not None and literal(value):
-            field = bool(self.kinds) and self.kinds[-1] == "class" and isinstance(node, ast.AnnAssign)
-            for t in targets:
+        if node.value is not None:
+            for t, value in (p for target in targets for p in self._unpacked(target, node.value)):  # type: ignore[arg-type]
+                if not literal(value) or id(value) in self.seen:  # a chain (`a = b = 60`) is said once
+                    continue
+                field = bool(self.kinds) and self.kinds[-1] == "class" and isinstance(node, ast.AnnAssign)
                 name = t.id if isinstance(t, ast.Name) else t.attr if isinstance(t, ast.Attribute) else ""
                 if name.isupper() and "function" not in self.kinds:
-                    self.say(f"const {name}", value)
+                    if not nothing(value) or value is node.value:  # a lone constant of 0 or 1 is one still
+                        self.say(f"const {name}", value)
                 elif field and self.settings and not (_number(value) and value.value == 0) and not (  # type: ignore
                         isinstance(value, ast.Call) and nothing(value)):  # no time: none, as 0 is
                     self.seen.update(id(n) for n in ast.walk(value))
@@ -207,9 +220,6 @@ class _Scan(ast.NodeVisitor):
                                           f"{ast.unparse(value)} has no `# chosen:` reason")
                 elif name and worded(name) and not nothing(value):
                     self.say(f"{name} = {ast.unparse(value)}", value)
-                else:
-                    continue
-                break
         self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -217,6 +227,19 @@ class _Scan(ast.NodeVisitor):
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self._assigned(node, [node.target])
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        """`timeout += 15`: a number added to (or taken from) a wait is one chosen as much as the wait itself."""
+        t = node.target
+        name = t.id if isinstance(t, ast.Name) else t.attr if isinstance(t, ast.Attribute) else ""
+        if literal(node.value) and not nothing(node.value) and name and (worded(name) or name.isupper()):
+            self.say(ast.unparse(node), node.value)
+        self.generic_visit(node)
+
+    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+        if literal(node.value) and not nothing(node.value) and worded(node.target.id):
+            self.say(f"{node.target.id} := {ast.unparse(node.value)}", node.value)
+        self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
         name = _call_name(node)
@@ -431,6 +454,22 @@ class Recognises(unittest.TestCase):
                     return timedelta(seconds=5)
             """), ["const POLL", "param pause=timedelta(minutes=1)", "param retries=3", "timeout=120", "sleep(2)",
                    "deadline = 900", "compare 60", "timedelta(seconds=5)"])
+
+    def test_a_number_given_by_unpacking_an_annotation_an_augmented_or_a_named_expression_is_found(self):
+        self.assertEqual(self.scan("""
+            READ, WRITE = 60, 120
+            (FIRST, (SECOND, THIRD)) = 1, (5, 6)
+            LIMIT: int = 50
+            def go(extra):
+                wait, other = 30, extra
+                timeout: float = 90
+                timeout += 15
+                count = 0
+                count += 1
+                if (delay := 45):
+                    pass
+            """), ["const READ", "const WRITE", "const SECOND", "const THIRD", "const LIMIT", "wait = 30",
+                   "timeout = 90", "timeout += 15", "delay := 45"])
 
     def test_a_cited_fact_passes_on_its_line_or_the_line_above(self):
         self.assertEqual(self.scan("""

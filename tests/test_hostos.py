@@ -41,6 +41,24 @@ class Recorded:
         return 0, ""
 
 
+class Until(unittest.TestCase):
+    """An answer no event gives, asked again at the pace a person waiting on it never notices."""
+
+    def test_it_asks_again_at_its_pace_until_yes_or_the_deadline(self):
+        now, slept = [0.0], []
+
+        def sleep(s: float) -> None:
+            slept.append(s)
+            now[0] += s
+        answers = iter([False, False, True])
+        self.assertTrue(hostos.until(None, lambda: next(answers), lambda: now[0], sleep))
+        self.assertEqual(slept, [hostos.PACE, hostos.PACE])
+        self.assertLess(hostos.PACE, 0.5)  # quicker than the half second it was: a wait ends sooner
+        slept.clear()
+        self.assertFalse(hostos.until(3 * hostos.PACE, lambda: False, lambda: len(slept) * hostos.PACE, slept.append))
+        self.assertEqual(len(slept), 3)
+
+
 class EveryOsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

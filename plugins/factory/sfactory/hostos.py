@@ -110,15 +110,20 @@ class ServiceManager(Protocol):
     def main_pid(self, unit: str, run: Runner) -> int: ...  # the process of a unit `detached` started; 0: none runs
 
 
+# An answer asked again at this pace is never noticed late by whoever waits on it.
+# source: Nielsen, Usability Engineering (1993), ch. 5: 0.1 s is the limit for a reaction to feel instantaneous
+PACE = 0.1
+
+
 def until(deadline: float | None, done: Callable[[], bool], clock: Callable[[], float] = time.monotonic,
           sleep: Callable[[float], None] = time.sleep) -> bool:
     """Ask `done` until it says yes or `deadline` (`clock`'s; None: none) passes: whether it said yes. For an answer
     no event gives (a service manager's, Temporal's registering a worker, an app starting to listen on its port): looks
-    again every half second, the one pace of those asynchronous answers."""
+    again at PACE, the one pace of those asynchronous answers."""
     while not done():
         if deadline is not None and clock() >= deadline:
             return False
-        sleep(0.5)
+        sleep(PACE)
     return True
 
 
