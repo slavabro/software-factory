@@ -83,7 +83,7 @@ def _tasks_hook(settings: EngineSettings, event: str, payload: dict[str, Any]) -
     return [served[name]] if name in served else []
 
 
-register(Kind("tasks", "a project's tasks, from its tracker", pull=60, reconcile=3600, subjects=_tasks_subjects,
+register(Kind("tasks", "a project's tasks, from its tracker", subjects=_tasks_subjects,
               read=_tasks_read, hooks={"github": _tasks_hook}))
 
 
@@ -176,7 +176,7 @@ def _delivery_stale(settings: EngineSettings, event: str, payload: dict[str, Any
 
 
 register(Kind("delivery", "what ships next into each product's environments, and production's changes",
-              pull=60, reconcile=3600, subjects=_delivery_subjects, read=_delivery_read,
+              subjects=_delivery_subjects, read=_delivery_read,
               hooks={"github": _delivery_hook}, stale={"github": _delivery_stale}))
 
 
@@ -203,5 +203,5 @@ async def _support_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[Fe
     return FeedResult(ok=True, changed=len(said), message="; ".join(said[:3])), []
 
 
-register(Kind("support", "a project's support cases", pull=60, reconcile=3600, subjects=_support_subjects,
+register(Kind("support", "a project's support cases", subjects=_support_subjects,
               read=_support_read))

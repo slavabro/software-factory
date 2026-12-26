@@ -3,7 +3,8 @@
 One Schedule per `schedule:` trigger of a flow that runs in the engine, ID `schedule/<repo>/flow-<process>-<n>`
 (FlowRef.schedule_id, n counted among the flow's `schedule:` triggers alone), starting a FlowWorkflow: cron in the
 engine's time zone (engine.toml `time_zone`, default the home machine's; Temporal handles daylight saving), overlap
-SKIP (one run of a flow at a time), catchup window one day (a laptop that slept through the time runs once on waking),
+SKIP (one run of a flow at a time), catchup window Temporal's own (a laptop that slept through the time runs once on
+waking, however long it slept: SKIP makes the missed ticks one run),
 and no jitter: a tick starts on its cron's minute, the same on every reconcile. Load needs no random spread: run
 places (runlog) already cap how many runs work at once, so ticks that share a minute queue for a place. Paused and its
 note are the flow's on/off switch, a person's: reconcile creates, updates and deletes schedules to match the config
@@ -47,13 +48,12 @@ from temporalio.api.common.v1 import Payload
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import attributes
-from engine.factory import config, deploy_records, events, flow, identity, install, runner, starts, targets
+from engine.factory import config, deploy_records, events, flow, identity, install, runner, starts, targets, ui_fmt
 from engine.models import FlowInput, FlowRef, schedule_of
 from engine.settings import TASK_QUEUE, EngineSettings
 from engine.support import catalog
 
 PREFIX = "schedule/"
-CATCHUP = timedelta(days=1)
 NEW_FLOW_NOTE = "new: run the flow once by hand (factory engine flow run), then resume"
 DIGEST = "factory_schedule"  # the action memo key holding `spec_digest`
 
@@ -111,8 +111,9 @@ class Committed:
     waited: frozenset[str] = frozenset()  # the events a step of its flows may wait on (flow.events_waited)
 
 
-_COMMITTED: dict[tuple[Path, str], Committed] = {}  # (checkout, commit) → its read: a commit never changes
-_COMMITTED_KEPT = 32
+# checkout → (its commit and the deploy source's, the read): a commit never changes, and only a checkout's latest is
+# read again, so one read per checkout is kept
+_COMMITTED: dict[Path, tuple[str, Committed]] = {}
 _COMMITTED_LOCK = threading.Lock()
 
 
@@ -129,17 +130,15 @@ def read_committed(root: Path) -> Committed:
     found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=root, capture_output=True, text=True)
     # A refusal is "the repo's own" or "the engine is older" by what the deploy source's code reads: so a read is kept per
     # commit of the repo AND of the deploy source (a source fetched since may read what it could not).
-    key = (root, found.stdout.strip() + "@" + install.deploy_source_commit())
+    key = found.stdout.strip() + "@" + install.deploy_source_commit()
     with _COMMITTED_LOCK:
-        kept = _COMMITTED.get(key) if not found.returncode else None
-    if kept is not None:
-        return kept
+        kept = _COMMITTED.get(root) if not found.returncode else None
+    if kept is not None and kept[0] == key:
+        return kept[1]
     read = _read_committed(root, name, ref, found.returncode)
     if not found.returncode:
         with _COMMITTED_LOCK:
-            _COMMITTED[key] = read
-            while len(_COMMITTED) > _COMMITTED_KEPT:
-                _COMMITTED.pop(next(iter(_COMMITTED)))
+            _COMMITTED[root] = (key, read)
     return read
 
 
@@ -232,7 +231,7 @@ def build(want: Desired, paused: bool, note: str, time_zone: str = "UTC") -> Sch
     schedule = Schedule(
         action=action,
         spec=ScheduleSpec(cron_expressions=[want.cron], time_zone_name=time_zone),
-        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP, catchup_window=CATCHUP),
+        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP),  # catchup: Temporal's own (the module's note)
         state=ScheduleState(paused=paused, note=note),
     )
     assert isinstance(schedule.action, ScheduleActionStartWorkflow)
@@ -255,8 +254,9 @@ def drifted(client: Client, have: Schedule, want: Schedule) -> bool:
     )
 
     def fields(s: Schedule, x: ScheduleActionStartWorkflow) -> tuple[object, ...]:
-        return (s.spec.time_zone_name, s.spec.jitter, s.policy.overlap, s.policy.catchup_window, x.workflow, x.id,
-                x.task_queue)
+        # a catchup window built as None is the server's own, which it describes as its value: compared only when set
+        catchup = s.policy.catchup_window if want.policy.catchup_window is not None else None
+        return (s.spec.time_zone_name, s.spec.jitter, s.policy.overlap, catchup, x.workflow, x.id, x.task_queue)
 
     return not same_args or fields(have, a) != fields(want, b)
 
@@ -277,63 +277,76 @@ def described_digest(client: Client, schedule: Schedule) -> str | None:
 async def ensure_every(client: Client, sid: str, workflow_name: str, every: timedelta, wanted: bool | None,
                        made: str, gone: str) -> str:
     """A schedule that starts `workflow_name` every `every` while `wanted`; removed when not (None: a repo could not
-    be read, so it is left as it is). What it did, in words ("" when nothing)."""
+    be read, so it is left as it is); one there with another interval is set to this one (its setting changed). What
+    it did, in words ("" when nothing)."""
+    handle = client.get_schedule_handle(sid)
     try:
-        await client.get_schedule_handle(sid).describe()
-        exists = True
+        have: Schedule | None = (await handle.describe()).schedule
     except RPCError:
-        exists = False
+        have = None
     if wanted is None:
         return ""
-    if exists and not wanted:
-        await client.get_schedule_handle(sid).delete()
+    if have is not None and not wanted:
+        await handle.delete()
         return f"deleted {sid} ({gone})"
-    if exists or not wanted:
+    if not wanted:
         return ""
-    await client.create_schedule(sid, Schedule(
+    want = Schedule(
         action=ScheduleActionStartWorkflow(workflow_name, id=f"{sid}-run", task_queue=TASK_QUEUE),
         spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=every)]),
-        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP, catchup_window=every)))
-    return f"created {sid} ({made})"
+        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP, catchup_window=every))
+    if have is None:
+        await client.create_schedule(sid, want)
+        return f"created {sid} ({made})"
+    if [i.every for i in have.spec.intervals] == [every] and have.policy.catchup_window == every:
+        return ""
+    await handle.update(lambda given: ScheduleUpdate(schedule=replace(want, state=given.description.schedule.state)))
+    return f"updated {sid} ({made})"
 
 
 EVENTS_SCHEDULE = "events/poll"
 # The net, not the way a waiting step hears its pull request (that is the PR's own stream, engine/prlisten.py): it
 # covers only what no stream does: CI on the lane's lane/ candidates and on the default branch, issues, and a pull
 # request whose stream could not attach (the forge's refusal, another forge) or dropped events while disconnected.
-EVENTS_EVERY = timedelta(minutes=2)
 
 
-async def ensure_event_poll(client: Client, wanted: bool | None) -> str:
-    """GitHub's events read every two minutes, while some flow listens for one or some step waits on one (the flows
-    it starts check the spend switch themselves); None: a repo could not be read, so it stays as it is (a waiting step
-    may need it)."""
-    return await ensure_every(client, EVENTS_SCHEDULE, "EventPoll", EVENTS_EVERY, wanted,
-                              f"GitHub events every {int(EVENTS_EVERY.total_seconds() // 60)} min",
+def _poll(settings: EngineSettings) -> timedelta:
+    """The one tick where the world sends this machine no event (engine.toml `poll_seconds`)."""
+    return timedelta(seconds=settings.poll_seconds)
+
+
+async def ensure_event_poll(client: Client, wanted: bool | None, settings: EngineSettings) -> str:
+    """GitHub's events read every `poll_seconds`, while some flow listens for one or some step waits on one (the
+    flows it starts check the spend switch themselves); None: a repo could not be read, so it stays as it is (a
+    waiting step may need it)."""
+    every = _poll(settings)
+    return await ensure_every(client, EVENTS_SCHEDULE, "EventPoll", every, wanted,
+                              f"GitHub events every {ui_fmt.duration(every.total_seconds())}",
                               "no flow listens for a GitHub event")
 
 
 CI_SCHEDULE = "ci/control"
-CI_EVERY = timedelta(minutes=1)
 
 
-async def ensure_ci_control(client: Client, wanted: bool | None) -> str:
-    """CI control every minute (engine/workflows/ci.py), while some project declares [ci]. It starts no agent
+async def ensure_ci_control(client: Client, wanted: bool | None, settings: EngineSettings) -> str:
+    """CI control every `poll_seconds` (engine/workflows/ci.py), while some project declares [ci]. It starts no agent
     session, so the spend switch doesn't hold it."""
-    return await ensure_every(client, CI_SCHEDULE, "CiControl", CI_EVERY, wanted, "CI control every minute",
-                              "no project declares [ci]")
+    every = _poll(settings)
+    return await ensure_every(client, CI_SCHEDULE, "CiControl", every, wanted,
+                              f"CI control every {ui_fmt.duration(every.total_seconds())}", "no project declares [ci]")
 
 
 SWEEP_SCHEDULE = "upkeep/test-servers"
-SWEEP_EVERY = timedelta(minutes=10)
 
 
-async def ensure_test_server_sweep(client: Client) -> str:
-    """The upkeep pass every 10 minutes (engine/workflows/upkeep.py), always there: leftover Temporal test servers on
-    this machine stopped, and the one net for news and signals that could not be sent when they happened. It starts
-    no agent session, so the spend switch doesn't hold it."""
-    return await ensure_every(client, SWEEP_SCHEDULE, "TestServerSweep", SWEEP_EVERY, True,
-                              f"every {int(SWEEP_EVERY.total_seconds() // 60)} min: leftover test servers stopped, "
+async def ensure_test_server_sweep(client: Client, settings: EngineSettings) -> str:
+    """The upkeep pass once per liveness bound (engine.toml `heartbeat_timeout_seconds`; engine/workflows/upkeep.py),
+    always there: leftover Temporal test servers on this machine stopped, and the one net for news and signals that
+    could not be sent when they happened, each looked at again once it has gone unheard that long. It starts no agent
+    session, so the spend switch doesn't hold it."""
+    every = timedelta(seconds=settings.heartbeat_timeout_seconds)
+    return await ensure_every(client, SWEEP_SCHEDULE, "TestServerSweep", every, True,
+                              f"every {ui_fmt.duration(every.total_seconds())}: leftover test servers stopped, "
                               "owed news sent, waiting runs told what they missed", "")
 
 
@@ -448,11 +461,11 @@ async def reconcile(client: Client, settings: EngineSettings) -> list[str]:
             continue  # its repo can't be read now (or which repo it is can't be told): it stays until it can
         await client.get_schedule_handle(sid).delete()
         report.append(f"deleted {sid} (no longer in config)")
-    if made := await ensure_event_poll(client, True if want.github else None if want.unreadable else False):
+    if made := await ensure_event_poll(client, True if want.github else None if want.unreadable else False, settings):
         report.append(made)
-    if made := await ensure_ci_control(client, True if want.ci else None if want.unreadable else False):
+    if made := await ensure_ci_control(client, True if want.ci else None if want.unreadable else False, settings):
         report.append(made)
-    if made := await ensure_test_server_sweep(client):
+    if made := await ensure_test_server_sweep(client, settings):
         report.append(made)
     report += await remove_old_schedules(client)
     return report

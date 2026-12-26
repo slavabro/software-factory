@@ -287,6 +287,18 @@ class BuildScheduleTest(FakeProcess):
         self.assertEqual(schedule.spec.jitter, timedelta(minutes=2))
         self.assertEqual(schedule.policy.catchup_window, timedelta(minutes=7))
 
+    def test_a_schedule_bounds_its_own_backlog_after_downtime_else_the_products_setting_does(self):
+        """How late a missed run is still started (with buffer_all: how many are replayed) is the schedule's to say,
+        next to its overlap; one that says nothing takes the product's `catchup_window`."""
+        own = sd(id="s", cron="0 * * * *", overlap_policy="buffer_all", catchup_window_seconds=600)
+        schedule, _ = self.build(_process_config(own), own)
+        self.assertEqual(schedule.policy.catchup_window, timedelta(minutes=10))
+        plain = sd(id="s", cron="0 * * * *")
+        schedule, _ = self.build(_process_config(plain), plain)
+        self.assertEqual(schedule.policy.catchup_window, SETTINGS.catchup_window)
+        with self.assertRaises(ValueError):
+            sd(id="s", cron="0 * * * *", catchup_window_seconds=0)
+
     def test_requires_cron_or_interval(self):
         schedule_def = sd(id="s")
         with self.assertRaisesRegex(ValueError, "cron or interval"):

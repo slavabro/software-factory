@@ -221,7 +221,7 @@ def targets_section(snap: Snapshot, name: str, form: str, every: float) -> str:
     why = info("CI runs on the first healthy target in the order. When the target in use goes down, it keeps CI for "
                "the fail-over time (a pool rebuilding, a blip), then the next healthy one takes over; when an earlier "
                "target is healthy again, CI moves back at once. Runs left waiting on a target CI moved away from are "
-               "re-run. CI control checks every minute.")
+               "re-run. CI control checks every poll (engine.toml poll_seconds).")
     choose = ""
     if not snap.steered:
         choose = empty("This project has no <code>[ci]</code> in <code>.factory.toml</code>: its CI is shown, not "

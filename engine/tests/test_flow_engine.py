@@ -568,7 +568,8 @@ class FlowEngineTest(EngineCase):
         from factory_runtime.testing.servers import Stopped
 
         report = await schedules.reconcile(self.client, self.settings)
-        self.assertIn(f"created {schedules.SWEEP_SCHEDULE} (every 10 min: leftover test servers stopped, owed news sent, "
+        every = schedules.ui_fmt.duration(self.settings.heartbeat_timeout_seconds)  # once per liveness bound
+        self.assertIn(f"created {schedules.SWEEP_SCHEDULE} (every {every}: leftover test servers stopped, owed news sent, "
                       "waiting runs told what they missed)", report)
         self.assertFalse(any(schedules.SWEEP_SCHEDULE in line for line in await schedules.reconcile(
             self.client, self.settings)))  # there: left alone

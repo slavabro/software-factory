@@ -6,19 +6,6 @@
 name = "Polls, ticks and windows that stand for an event"
 mechanism = "The event itself: CI's `run_attempt` and the check suites created at push, a refused state cleared by a hosted run that succeeds or by a person, a health transition (healthy to worse, re-fired after recovery), the queue's digest changing, a tracker's Retry-After, the factory's own write invalidating a local reading, a test run's end stopping its servers, a feed told on change; a tick only where the world sends no event (GitHub to a laptop), declared once."
 entries = [
-  "engine/engine/feedkinds.py | pull=60",
-  "engine/engine/feedkinds.py | pull=60",
-  "engine/engine/feedkinds.py | pull=60",
-  "engine/engine/feedkinds.py | reconcile=3600",
-  "engine/engine/feedkinds.py | reconcile=3600",
-  "engine/engine/feedkinds.py | reconcile=3600",
-  "engine/engine/models.py | pull_seconds = 60",
-  "engine/engine/models.py | reconcile_seconds = 3600",
-  "engine/engine/schedules.py | const CATCHUP",
-  "engine/engine/schedules.py | const CI_EVERY",
-  "engine/engine/schedules.py | const EVENTS_EVERY",
-  "engine/engine/schedules.py | const SWEEP_EVERY",
-  "engine/engine/schedules.py | const _COMMITTED_KEPT",
   "engine/engine/watch.py | const AGREE",
   "engine/engine/workflows/rollout.py | const YES_WITHIN",
   "plugins/factory/sfactory/agent.py | const EVERY",
@@ -38,7 +25,6 @@ entries = [
   "plugins/factory/sfactory/supportsettings.py | setting stuck_minutes=240 has no `# chosen:` reason",
   "plugins/factory/sfactory/supportsettings.py | setting verify_minutes=30 has no `# chosen:` reason",
   "plugins/factory/sfactory/tasks/steps.py | const MOVE_PACE",
-  "runtime/factory_runtime/process/settings.py | catchup_window = timedelta(hours=1)",
   "runtime/factory_runtime/support/core/policy.py | reopen_hours = 24",
   "runtime/factory_runtime/support/core/policy.py | verify_minutes = 30",
 ]
