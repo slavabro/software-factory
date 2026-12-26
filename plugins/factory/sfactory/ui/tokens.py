@@ -56,8 +56,6 @@ SIDE_WIDTH = "208px"  # the sidebar
 TOP_HEIGHT = "48px"  # the top bar
 CELL_MEASURE = "32ch"  # the widest a table cell grows before its text is cut: half the 62ch measure of prose (.note, p), so
 # two such columns read in the width one line of prose has; chosen, since no state or probe says how wide a cell reads
-CELL_MEASURE = "32ch"  # the widest a table cell grows before its text is cut: half the 62ch measure of prose (.note, p), so
-# two such columns read in the width one line of prose has; chosen, since no state or probe says how wide a cell reads
 PANEL_WIDTH = "720px"  # the panel beside a list, at most
 GLANCE_SOURCE = ("Cowan (2001), “The magical number 4 in short-term memory”, Behavioral and Brain Sciences 24(1): "
                  "about four chunks are held at once")
