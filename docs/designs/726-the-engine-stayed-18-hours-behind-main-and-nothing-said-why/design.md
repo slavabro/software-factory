@@ -538,15 +538,15 @@ Fixtures reused: `RescueTest`'s patched `schedules.desired`, `deploy_source`, `m
 
 ## Acceptance Criteria
 
-- [ ] `engine/engine/rescue.py` has a `Reason` for each cause of the old `rescue` plus `gate`, and `judge` has no `return []` (test 1).
-- [ ] No `rescue` store: `plugins/factory/sfactory/stores.py` is unchanged and the verdict is the delivery feed's `FeedResult.message` (test 5).
-- [ ] With a plumbing check red and the gating checks green, `judge` ships; with the gating check red it returns `unpassed` naming it (test 3).
-- [ ] `install.source_reads` is the only runner of `READS_CODE`; the source's `[ci]` reaches `rescue.judge` through `Committed.source_ci`, kept per repo and source commit (tests 4, 4b).
-- [ ] A rollout that appears during the first read after the upgrade (state with `failed`/`healthy`, no `told`) is sent once (test 8).
-- [ ] A held verdict shows in the "engine behind" finding of `ops.snapshot`, hence the Desk, the API and `factory engine status` (test 2).
-- [ ] `retire` leaves the worker log in `logs/retired/`, and the upkeep sweep removes it past `retention_days` (tests 10, 11).
-- [ ] The same rollout read twice is one event; two rollouts with interleaved start times are both sent; a widened read sends no told rollout; `production-events` stays version 2 (tests 6-8).
-- [ ] `docs/designs/engine.md` names the reasons, the gate, the told ids and the retired logs.
+- [x] `engine/engine/rescue.py` has a `Reason` for each cause of the old `rescue` plus `gate`, and `judge` has no `return []` (test 1).
+- [x] No `rescue` store: `plugins/factory/sfactory/stores.py` is unchanged and the verdict is the delivery feed's `FeedResult.message` (test 5).
+- [x] With a plumbing check red and the gating checks green, `judge` ships; with the gating check red it returns `unpassed` naming it (test 3).
+- [x] `install.source_reads` is the only runner of `READS_CODE`; the source's `[ci]` reaches `rescue.judge` through `Committed.source_ci`, kept per repo and source commit (tests 4, 4b).
+- [x] A rollout that appears during the first read after the upgrade (state with `failed`/`healthy`, no `told`) is sent once (test 8).
+- [x] A held verdict shows in the "engine behind" finding of `ops.snapshot`, hence the Desk, the API and `factory engine status` (test 2).
+- [x] `retire` leaves the worker log in `logs/retired/`, and the upkeep sweep removes it past `retention_days` (tests 10, 11).
+- [x] The same rollout read twice is one event; two rollouts with interleaved start times are both sent; a widened read sends no told rollout; `production-events` stays version 2 (tests 6-8).
+- [x] `docs/designs/engine.md` names the reasons, the gate, the told ids and the retired logs.
 
 ## Open Questions
 
