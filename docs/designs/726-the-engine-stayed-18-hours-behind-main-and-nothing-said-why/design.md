@@ -1,6 +1,6 @@
 # #726: The engine stayed 18 hours behind main and nothing said why: delivery's rescue returned silently every minute
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -525,16 +525,16 @@ Fixtures reused: `RescueTest`'s patched `schedules.desired`, `deploy_source`, `m
 
 ## Implementation Checklist
 
-1. Modify `plugins/factory/sfactory/engine.py`: `READS_CODE` prints the `[ci]`, add `SourceRead` and `source_reads`, make `newer_reads` its yes/no; add `retired_logs`, `keep_worker_log`, `prune_retired_logs` and the `retire` change. Modify `engine/engine/schedules.py`: `Committed.source_ci` and the two `source_reads` calls.
-2. Create `engine/engine/rescue.py` as in Code Examples (the gate from `schedules.read_committed(source.root)`).
-3. Modify `engine/engine/feedkinds.py`: delete `rescue`, call `rescue.judge` in `_delivery_read`, drop the imports no longer used.
-4. Modify `engine/engine/ops.py`: `_delivery_said` and the explained repos in `snapshot`.
-5. Modify `engine/engine/activities/upkeep.py`: prune retired worker logs in the sweep.
-6. Modify `engine/engine/watch.py`: `_recent`, `told` (seeded from `failed`/`healthy` when absent), the retention parameter, its caller, and the module docstring's "At least once, never twice" paragraph.
-7. Create `engine/tests/test_rescue.py` (tests 1-3) and move the `RescueTest` cases there; modify `engine/tests/test_feeds.py` (test 5).
-8. Modify `engine/tests/test_production_flows.py` (tests 6-9), `engine/tests/test_flow_engine.py` (test 11) `tests/test_engine_install.py` (tests 4, 10), `engine/tests/test_ops.py` (the patch moves to `source_reads`) and test 4b in `engine/tests/test_rescue.py`.
-9. Modify `docs/designs/engine.md`: the reasons and the repo's own gate, the message as the one copy, told ids, retired logs.
-10. Run the tests named in Testing Approach and fix what they report.
+1. [x] Modify `plugins/factory/sfactory/engine.py`: `READS_CODE` prints the `[ci]`, add `SourceRead` and `source_reads`, make `newer_reads` its yes/no; add `retired_logs`, `keep_worker_log`, `prune_retired_logs` and the `retire` change. Modify `engine/engine/schedules.py`: `Committed.source_ci` and the two `source_reads` calls.
+2. [x] Create `engine/engine/rescue.py` as in Code Examples (the gate from `schedules.read_committed(source.root)`).
+3. [x] Modify `engine/engine/feedkinds.py`: delete `rescue`, call `rescue.judge` in `_delivery_read`, drop the imports no longer used.
+4. [x] Modify `engine/engine/ops.py`: `_delivery_said` and the explained repos in `snapshot`.
+5. [x] Modify `engine/engine/activities/upkeep.py`: prune retired worker logs in the sweep.
+6. [x] Modify `engine/engine/watch.py`: `_recent`, `told` (seeded from `failed`/`healthy` when absent), the retention parameter, its caller, and the module docstring's "At least once, never twice" paragraph.
+7. [x] Create `engine/tests/test_rescue.py` (tests 1-3) and move the `RescueTest` cases there; modify `engine/tests/test_feeds.py` (test 5).
+8. [x] Modify `engine/tests/test_production_flows.py` (tests 6-9), `engine/tests/test_flow_engine.py` (test 11) `tests/test_engine_install.py` (tests 4, 10), `engine/tests/test_ops.py` (the patch moves to `source_reads`) and test 4b in `engine/tests/test_rescue.py`.
+9. [x] Modify `docs/designs/engine.md`: the reasons and the repo's own gate, the message as the one copy, told ids, retired logs.
+10. [x] Run the tests named in Testing Approach and fix what they report.
 
 ## Acceptance Criteria
 
@@ -555,3 +555,6 @@ Fixtures reused: `RescueTest`'s patched `schedules.desired`, `deploy_source`, `m
 - [ ] `reconcile`'s "needs you" report line (`schedules.reconcile`) does not carry the reason, only the Desk/API/CLI snapshot does. Recommended: leave it; the line is a one-off report, and the finding that stays is the snapshot's.
 - [ ] Path `level` shows no finding. Recommended: keep, since the finding needs a repo the engine cannot read.
 - [ ] The engine can also be behind with every repo readable (delivery ships it then, as a rollout of its own). Recommended: out of scope.
+- [ ] (build) The first read after this change deploys may send the burst once more. The upgrade to this build is itself an engine switch, so the engine record's read widens (the new build has no finished deploy yet), and `told` is seeded from the old `healthy`/`failed` memory (the last window, 3 ids). Each rollout inside the retention that the old window did not hold is then sent once as `rollout.succeeded` (up to about 100, as on 26 Dec). After that turn every id is in `told`, so later switches send nothing twice (test: `test_a_read_that_widens_sends_no_rollout_told_before`). Stopping that one burst needs a take-stock or a start-time mark, which the design rules out (the person's review). Recommended: accept it once, and say so when this change deploys.
+- [ ] (build) `watch._recent` reads a start time without a zone as UTC. The code example compared it with an aware cutoff, which raises `TypeError` and stops that product's events. Every record writes UTC with a zone (`deploy/records.py` `_iso`, `enginedeploy.Run.started_at`). Recommended: keep (UTC, as written).
+- [ ] (build) `engine/tests/test_support.py` is not in the Files table, but one of its calls to `watch.changes` now passes the retention (`production_flows.KEPT`), which the new signature requires. Recommended: keep that one-line change.

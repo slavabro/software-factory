@@ -7,6 +7,7 @@ import io
 import json
 import os
 import plistlib
+import shutil
 import stat
 import subprocess
 import sys
@@ -448,7 +449,8 @@ class EngineInstallTest(unittest.TestCase):
             self.assertEqual(engine.retire(self.tmp / "py", keep="b2"), ["retired build b1 (drained)"])
         # every old build asked once, at once: one not drained yet is kept for a later upgrade, never waited for
         cli.assert_called_once_with(self.tmp / "py", "drained", "--build-id", "b1", "--json", capture=True)
-        self.assertFalse(engine.worker_log("b1").exists())  # a retired build leaves no log behind
+        self.assertFalse(engine.worker_log("b1").exists())  # a retired build's log leaves the live ones
+        self.assertEqual((engine.retired_logs() / "worker-b1.log").read_text(), "started\n")  # kept: a stall can be read
         self.assertTrue(engine.worker_log("b2").exists())
         (engine.BUILDS / "b3").mkdir(parents=True)
         engine.worker_log("b3").write_text("started\n")
@@ -718,7 +720,10 @@ class EngineInstallTest(unittest.TestCase):
         pkg = repo / "plugins" / "factory" / "sfactory"
         pkg.mkdir(parents=True, exist_ok=True)
         (pkg / "__init__.py").write_text("")
-        (pkg / "config.py").write_text("def load_ref(root, ref):\n" + ("    return None\n" if reads else "    raise ValueError('no')\n"))
+        (pkg / "config.py").write_text(  # a reading answers with the repo's [ci], as the real reader's Config has it
+            "from types import SimpleNamespace\n\ndef load_ref(root, ref):\n"
+            + ("    return SimpleNamespace(ci=SimpleNamespace(gate='CI OK', plumbing=('CI retry',)))\n" if reads
+               else "    raise ValueError('no')\n"))
         (pkg / "flow.py").write_text("import contextlib\n\n@contextlib.contextmanager\ndef at_ref(root, ref):\n    yield None\n")
         git("add", "-A", cwd=repo)
         git("commit", "-qm", "stub", cwd=repo)
@@ -732,6 +737,31 @@ class EngineInstallTest(unittest.TestCase):
         self.assertTrue(engine.newer_reads(self.tmp, "origin/main"))  # the source reads it, the running build did not
         self.stub_source(reads=False)
         self.assertFalse(engine.newer_reads(self.tmp, "origin/main"))  # the source refuses it too: the repo's own
+
+    def test_what_the_source_reads_of_a_repo_is_its_ci_gate_from_the_one_run_of_its_code(self):
+        self.assertIsNone(engine.source_reads(self.tmp, "origin/main"))  # no source on disk: nothing can be said
+        self.stub_source(reads=True)
+        with mock.patch.object(engine.subprocess, "run", wraps=engine.subprocess.run) as run:
+            self.assertEqual(engine.source_reads(self.tmp, "origin/main"), engine.SourceRead("CI OK", ("CI retry",)))
+        self.assertEqual(len([c for c in run.call_args_list if engine.READS_CODE in c.args[0]]), 1)  # one process
+        self.stub_source(reads=False)
+        self.assertIsNone(engine.source_reads(self.tmp, "origin/main"))  # refused by the source too
+        import inspect
+        self.assertEqual(inspect.getsource(engine).count("READS_CODE, "), 1)  # the one runner of the source's code
+
+    def test_a_retired_builds_log_is_kept_for_the_run_log_retention(self):
+        engine.retired_logs().mkdir(parents=True)
+        old, young = engine.retired_logs() / "worker-b1.log", engine.retired_logs() / "worker-b2.log"
+        old.write_text("the stall\n")
+        young.write_text("the build before\n")
+        days = engine.Shared.retention_days  # the run log's retention, as engine.toml has it by default
+        past = time.time() - (days * 86400 + 60)
+        os.utime(old, (past, past))
+        self.assertEqual(engine.prune_retired_logs(days), ["worker-b1.log"])
+        self.assertEqual([p.name for p in engine.retired_logs().iterdir()], ["worker-b2.log"])
+        self.assertEqual(engine.prune_retired_logs(days), [])
+        shutil.rmtree(engine.retired_logs())
+        self.assertEqual(engine.prune_retired_logs(days), [])  # none retired yet: nothing to do
 
     def test_a_source_at_the_running_commit_is_never_ahead(self):
         repo = self.stub_source(reads=True)

@@ -619,6 +619,20 @@ class FlowEngineTest(EngineCase):
         self.assertIn("✕ Could not stop", sweep_lines(failed)[0])  # a shape and a word, never a colour alone
         self.assertIn("Could not stop 1", pages.sweeps_html(failed, self.settings))
 
+    async def test_the_upkeep_sweep_removes_retired_worker_logs_past_the_run_log_retention(self):
+        from engine.activities import upkeep
+
+        share = Path(tempfile.mkdtemp())
+        with mock.patch.object(install, "SHARE", share), mock.patch.object(upkeep.servers, "sweep", return_value=([], [])):
+            install.retired_logs().mkdir(parents=True)
+            old, young = install.retired_logs() / "worker-b1.log", install.retired_logs() / "worker-b2.log"
+            old.write_text("the stall, as it ran")
+            young.write_text("the build before")
+            past = time.time() - (self.settings.retention_days * 86400 + 60)
+            os.utime(old, (past, past))
+            await upkeep.sweep_test_servers()
+            self.assertEqual(sorted(p.name for p in install.retired_logs().iterdir()), ["worker-b2.log"])
+
     async def test_a_run_failing_the_way_an_earlier_one_in_a_row_did_pauses_the_flows_schedules(self):
         """Once for each cause, across runs: the second run that fails as the first did pauses the schedules."""
         await schedules.reconcile(self.client, self.settings)
