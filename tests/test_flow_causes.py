@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_flow import FEATURE, SHOP, Base, make_project  # noqa: E402
 
-from sfactory import causes, config, flow, outputs, runlog, sdlc  # noqa: E402
+from sfactory import agentsession, causes, config, flow, outputs, runlog, sdlc  # noqa: E402
 
 
 EVAL_RESULT = Path(__file__).parent / "fixtures" / "plugin-eval-result.json"  # what `claude plugin eval` wrote, recorded once
@@ -505,6 +505,45 @@ class SleepTests(Cases):
         self.assertEqual([(s.step, s.attempt, s.result, s.cause) for s in runlog.get(run.id).steps][-1],
                          ("verify", 1, "failed", runlog.CHANGE))  # the try's own end: its command failed
         self.assertEqual((ran["result"], ending[0]["result"], ending[0].get("already")), ("failed", "failed", True))
+
+    def test_a_lost_script_try_that_asked_a_person_is_not_ended_a_second_time(self):
+        """The server gave a script try up while its command failed the same way again: the try asks a person whether
+        the step runs again, leaving its row open on purpose; the step's lost end says that and asks nothing more."""
+        repo = self.project(process(), "exit 75")  # the world's, each time
+        run = runlog.start(SHOP, str(repo), "feature", target="task", subject="asked")
+        ending: list[dict] = []
+        threads: list[threading.Thread] = []
+        with self.merged(repo) as p:
+            self.to_verify(p, run)
+            flow.execute(p, run.id, "verify", attempt=1)
+            flow.advance(p, runlog.get(run.id))
+
+            def lost_meanwhile(pid: int) -> None:  # the second try's command runs, holding its attempt
+                threads.append(threading.Thread(target=lambda: ending.append(flow.end(
+                    p, run.id, "verify", "failed", "heartbeat timeout", attempt=2, checked=True, cause=runlog.WORLD,
+                    lost=lambda begun: False))))
+                threads[0].start()
+
+            ran = flow.execute(p, run.id, "verify", attempt=2, started=lost_meanwhile)
+            threads[0].join()
+        self.assertEqual((ran["result"], ending[0]["result"]), ("asks", "asks"))
+        row = runlog.get(run.id).steps[-1]
+        self.assertEqual((row.step, row.attempt, row.ended), ("verify", 2, None))  # open, until a person answers
+        self.assertEqual(len([a for a in agentsession.asks(run.id, "verify") if not a["answer"]]), 1)
+        self.assertEqual([c["attempt"] for c in flow._cause_lines(run.id, "verify")], [1, 2])  # no try kept twice
+
+    def test_a_lost_script_try_held_for_an_event_is_not_ended(self):
+        """A script try that waits for an event leaves its row open on purpose: lost, its end says it waits."""
+        repo = self.project(process(), "true")
+        run = runlog.start(SHOP, str(repo), "feature", target="task", subject="waits")
+        with self.merged(repo) as p:
+            self.to_verify(p, run)
+            row = runlog.begin(run.id, "verify")
+            runlog.await_event(run.id, ["demo.came"], {"pr": "1"})
+            ended = flow.end(p, run.id, "verify", "failed", "heartbeat timeout", attempt=row.attempt, checked=True,
+                             cause=runlog.WORLD, lost=lambda begun: False)
+        self.assertEqual(ended["result"], "waiting")
+        self.assertEqual((runlog.get(run.id).steps[-1].ended, flow._cause_lines(run.id, "verify")), (None, []))
 
     def test_it_runs_again_after_every_sleep_and_never_ends_for_it(self):
         _, run, nxt = self.interrupted(8)  # no count: however often the machine sleeps

@@ -1700,7 +1700,9 @@ def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str
     actions run and a blocking failure makes it failed; HEAD that moved breaks its contract (`_end`). A lost script
     step ends as its commands' own end would (`_close_script`: the world's failure, no HEAD rule, the script's own
     round). Lost while the machine slept: `interrupted`, no verdict, it runs again. A try of the step still running
-    holds its attempt (`_one`), so this waits for it and says what it recorded.
+    holds its attempt (`_one`), so this waits for it and says what it recorded (a script try's own answer: ok, `asks`,
+    `waiting`); what a script try that ended ok owes (what it announces, its events, its handover) is `execute`'s to
+    say, asked again for the same attempt, where the engine sends it.
     `problem`: why it failed, when the caller knows (kept as the step's note, where a person reads it). `checked`: the
     `after` actions already ran (`check`), so they do not run again: the step ends on `result`. `cause`: the failure's
     class where it happened (causes.py: `world`, `budget`, `contract`); none is the change's (`change`)."""
@@ -1721,13 +1723,20 @@ def end(project: sdlc.Project, run_id: str, step: str, result: str, problem: str
 def _lost_script(project: sdlc.Project, run: runlog.Run, step: str, attempt: int, problem: str,
                  lost: Callable[[str], bool] | None) -> dict[str, Any]:
     """A script step whose try the server gave up on, and that no try of it still running ended (its worker gone):
-    its open row ends as its commands' own end would (`_close_script`)."""
+    its open row ends as its commands' own end would (`_close_script`). A try that gave its answer and left its row
+    open on purpose, asking a person whether it runs again (`asks`) or held for an event (`waiting`), has ended: that
+    answer is its end, said again, and nothing is closed or kept a second time."""
     if lost is None:
         raise FlowError(f"script step `{step}` ends by its own commands (execute), or when its try was lost")
     row = run.open_step
     if row is None or row.step != step or attempt and row.attempt != attempt:
         raise FlowError(f"step `{step}` (attempt {attempt}) is not the open step of run `{run.id}`")
     entry = _expect(project, run, step, ("script",))
+    said = "asks" if asks_again(run) == step else "waiting" if runlog.waiting(run) else ""
+    if said:
+        return {"step": step, "ok": False, "result": said, "attempt": row.attempt, "already": True,
+                "asks": agentsession.asked(run.id, step) if said == "asks" else "", "hooks": [], "outputs": {},
+                "announce": "", "events": [], "starts": [], "hands_over": entry.get("hands_over", [])}
     return _close_script(project, run, row, entry, False, problem, [], lost, lost_try=True)
 
 

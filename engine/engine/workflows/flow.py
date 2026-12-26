@@ -294,6 +294,10 @@ class FlowWorkflow:
                 "result": "failed", "problem": str(e.cause or e)[:500], "cause": WORLD, "lost": True,
                 "gave_up": workflow.now().isoformat(), "checked": True}), FlowStepResult)
             assert isinstance(ended, FlowStepResult)
+            if ended.ok or ended.message == "waiting":
+                # the try ended by its own word: what it owes (what it announces, its events, its handover; a wait
+                # and its place) is flow_exec's, asked again for the same attempt, which reads the try's record
+                return await self._exec(this)
             return ended
         return done
 

@@ -1157,6 +1157,41 @@ class SleptScriptStepTest(SleptCase):
         self.assertEqual((run.failures("look"), run.caused("look", runlog.WORLD)), (0, 1))  # no try of the change
         self.assertIsNone(ops.run_slept(self.settings, run.id))
 
+    async def test_a_lost_try_whose_commands_ended_ok_still_starts_the_flow_listening_for_what_it_announces(self):
+        """The server gave the try up after its commands ended ok, before its activity sent what the step owes: the
+        step ends ok, and what it announces still starts the flow listening for it."""
+        self.nap = None
+        self.commit({".factory/blocks/quick.toml": light("true"), ".factory/blocks/note.toml": light("true"),
+                     ".factory/processes/says-script.json": json.dumps({
+                         "name": "Says", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "steps": [{"id": "look", "block": "repo:quick", "announce": "demo.said"}]}),
+                     ".factory/processes/heard.json": json.dumps({
+                         "name": "Heard", "runs_in": ["engine"], "triggers": [{"event": "demo.said"}],
+                         "steps": [{"id": "note", "block": "repo:note"}]})})
+        real, tries, asked_again = factory_flow.execute, [], threading.Event()
+        self.addCleanup(asked_again.set)
+
+        def lost_after(*args, **kwargs):  # noqa: ANN002,ANN003 — its commands end ok, then its activity is lost
+            tries.append(kwargs.get("attempt"))
+            if len(tries) > 1:
+                asked_again.set()
+                return real(*args, **kwargs)
+            done = real(*args, **kwargs)
+            asked_again.wait()  # the first try's worker holds on until the step is asked again, its result dropped
+            return done
+
+        self.enterContext(mock.patch.object(factory_flow, "execute", lost_after))
+        async with self.worker:
+            await self.current()
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "says-script"))
+            run = runlog.get(res["run_id"])
+            self.assertEqual((run.result, [(s.step, s.result) for s in run.steps]), ("ok", [("look", "ok")]))
+            self.assertEqual(tries, [1, 1])  # the same attempt, asked again: its record, its commands run once
+            heard = [w async for w in self.client.list_workflows("WorkflowType = 'FlowWorkflow'")
+                     if w.id.startswith("flow/local/demo/heard/demo.said-")]
+            self.assertEqual(len(heard), 1)
+            self.assertEqual((await self.result(heard[0].id))["state"], "ok")
+
 
 WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,
            "triggers": [{"manual": True}, {"event": "demo.tick"}, {"schedule": "0 3 1 1 *"}],
