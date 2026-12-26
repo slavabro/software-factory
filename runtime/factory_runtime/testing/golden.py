@@ -62,7 +62,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 import yaml
 from temporalio import workflow
@@ -83,14 +83,13 @@ from temporalio.worker import (
 
 from factory_runtime.temporal.converter import data_converter
 from factory_runtime.temporal.sandbox import STRICT_IMPORT_POLICY, build_workflow_runner
-from factory_runtime.testing import TEST_PASSTHROUGH_MODULES, make_worker, query_eventually
+from factory_runtime.testing import (TEST_PASSTHROUGH_MODULES, after_each_task, liveness_bound, make_worker,
+                                     query_eventually)
 from factory_runtime.testing.golden_stubs import STUB_ACTIVITIES, STUB_WORKFLOWS, gate, reset_gates
 
 TASK_QUEUE = "process-engine-golden"
 ALT_TASK_QUEUE = "process-engine-golden-alt"  # a `task_queue:` a workflow step names explicitly
 PROBE_STEP = "__golden_probe__"
-POLL_SECONDS = 0.05
-WAIT_LIMIT_SECONDS = 30
 
 # Workflow-task failure messages the engine writes itself, as full-match patterns: these are kept in a golden; any
 # other message is not (module docstring). None: a definition the engine can't run fails the run.
@@ -365,18 +364,6 @@ def _jsonable(value: Any) -> Any:
     return json.loads(json.dumps(value, default=str))
 
 
-async def _until(check: Callable[[], Awaitable[Any]], what: str) -> Any:
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + WAIT_LIMIT_SECONDS
-    while True:
-        value = await check()
-        if value:
-            return value
-        if loop.time() > deadline:
-            raise TimeoutError(f"golden run: gave up waiting for {what}")
-        await asyncio.sleep(POLL_SECONDS)
-
-
 async def _probe_waiting(handle: WorkflowHandle[Any, Any], step_ids: list[str]) -> None:
     async def all_waiting() -> bool:
         try:
@@ -386,17 +373,24 @@ async def _probe_waiting(handle: WorkflowHandle[Any, Any], step_ids: list[str]) 
             return all(f"'{sid}'" in message.split("waiting steps:", 1)[-1] for sid in step_ids)
         raise AssertionError("the probe step was resumed")
 
-    await _until(all_waiting, f"steps {step_ids} to wait")
+    # a probe the validator refuses writes no history: it never wakes the next one
+    await after_each_task(handle, all_waiting, f"golden run: steps {step_ids} to wait")
 
 
 async def _wait_completed(handle: WorkflowHandle[Any, Any], step_id: str) -> None:
-    await query_eventually(
-        handle,
-        "get_step_results",
-        lambda answer: step_id in answer["completed_steps"],
-        timeout=WAIT_LIMIT_SECONDS,
-        interval=POLL_SECONDS,
-    )
+    await query_eventually(handle, "get_step_results", lambda answer: step_id in answer["completed_steps"])
+
+
+async def _task_failed(handle: WorkflowHandle[Any, Any]) -> None:
+    """Until the run's history records a failed workflow task, read as Temporal sends it; the liveness bound turns a
+    run that never fails one into a failure."""
+    async def first() -> None:
+        async for event in handle.fetch_history_events(wait_new_event=True):
+            if event.event_type == EventType.EVENT_TYPE_WORKFLOW_TASK_FAILED:
+                return
+        raise AssertionError("golden run: the run closed with no workflow task failure")
+
+    await asyncio.wait_for(first(), liveness_bound())
 
 
 # ---------------------------------------------------------------------------
@@ -558,16 +552,11 @@ class GoldenHarness:
 
             outcome = spec.get("outcome", "completed")
             if outcome == "task_failed":
-
-                async def task_failed() -> bool:
-                    history = await handle.fetch_history()
-                    return any(e.event_type == EventType.EVENT_TYPE_WORKFLOW_TASK_FAILED for e in history.events)
-
-                await _until(task_failed, "a workflow task failure")
+                await _task_failed(handle)
                 await handle.terminate(reason="golden run: workflow task failure recorded")
             else:
                 try:
-                    await asyncio.wait_for(handle.result(), WAIT_LIMIT_SECONDS)
+                    await asyncio.wait_for(handle.result(), liveness_bound())  # its close; the bound: a hang
                     ended = "completed"
                 except WorkflowFailureError:
                     ended = "failed"

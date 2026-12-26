@@ -1,12 +1,13 @@
 """The one place the runtime knows which OS it runs on (solo engineering rules §5; `factory os check`).
 The runtime ships apart from the factory, so it keeps its own owner; every other runtime module asks this one.
 
-What it knows is the process table: who is running, whose child, since when. It is read through the OS's own interface
+What it knows is the process table: who is running, whose child, since when; and when a process exits, as the OS
+says it (`wait_exit`). It is read through the OS's own interface
 (libproc on macOS, /proc on Linux), never by running `ps`: an agent's sandbox refuses to execute `ps` but lets a
 program read its own process table, so the tests that look at processes can run inside it.
 
-A new OS is one more entry in `PROCESS_READERS`, with its test in runtime/tests/test_host.py. A platform with no entry
-raises `HostError` naming it: there is no second path to fall back to.
+A new OS is one more entry in `PROCESS_READERS` and `EXIT_WATCHERS`, with its test in runtime/tests/test_host.py. A
+platform with no entry raises `HostError` naming it: there is no second path to fall back to.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import os
+import select
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -212,3 +214,44 @@ def process_start(pid: int) -> str | None:
     """The identity of the process `pid` (fixed for its life), or None when no such process is running."""
     info = reader().one(pid)
     return info.start if info is not None else None
+
+
+# The OS's own exit notices: each module's calls exist on one OS only, so they are typed loosely here
+_os: Any = os
+_select: Any = select
+
+
+def _exit_by_pidfd(pid: int, within: float) -> bool:
+    """Linux: a pidfd turns readable when its process exits."""
+    fd = _os.pidfd_open(pid)
+    try:
+        return bool(select.select([fd], [], [], within)[0])
+    finally:
+        os.close(fd)
+
+
+def _exit_by_kqueue(pid: int, within: float) -> bool:
+    """macOS and the BSDs: kqueue's exit note for the pid."""
+    kq = _select.kqueue()
+    try:
+        note = _select.kevent(pid, filter=_select.KQ_FILTER_PROC, flags=_select.KQ_EV_ADD | _select.KQ_EV_ONESHOT,
+                              fflags=_select.KQ_NOTE_EXIT)
+        return bool(kq.control([note], 1, within))
+    finally:
+        kq.close()
+
+
+# platform -> how it waits for a process's exit: a new OS is one more entry
+EXIT_WATCHERS: dict[str, Callable[[int, float], bool]] = {"darwin": _exit_by_kqueue, "linux": _exit_by_pidfd}
+
+
+def wait_exit(pid: int, within: float) -> bool:
+    """Whether the process `pid` has exited, once the OS says it did or `within` seconds pass first; a pid with no
+    process is exited. An exit counts before whoever reaps the process has: it runs no more. Never a look on a timer."""
+    watch = EXIT_WATCHERS.get(PLATFORM)
+    if watch is None:
+        raise HostError(f"no exit watcher for {PLATFORM}: add one to host.EXIT_WATCHERS")
+    try:
+        return watch(pid, within)
+    except ProcessLookupError:  # already gone (reaped)
+        return True
