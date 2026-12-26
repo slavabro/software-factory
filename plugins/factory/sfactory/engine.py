@@ -166,6 +166,12 @@ class Shared:
     # this much of it (sfactory/ui/fmt.py spread); 30 days is what the namespace kept before it was a setting
     # chosen: how long Temporal keeps what it ran is the operator's policy, its disk against how far back it reads
     retention_days: int = 30
+    # the host ports of the engine's own Temporal server and its UI (docker compose maps them; the container's stay
+    # 7233 and 8080). Install refuses a port that is taken, naming the setting
+    # chosen: a stable address a person bookmarks and other machines reach; only a person knows what else uses one
+    server_port: int = 7243
+    # chosen: as server_port: the UI's bookmarked address
+    ui_port: int = 8243
 
 
 def shared(path: Path | None = None) -> Shared:
@@ -386,11 +392,11 @@ def compose_file() -> Path:
 
 
 def _compose_call(args: tuple[str, ...], file: Path | None) -> tuple[list[str], dict]:
-    s = settings()
     docker = hostos.find_tool("docker")
     if not docker:
         raise SystemExit("factory engine: Docker is required (the engine's Temporal runs in Docker)")
-    env = dict(os.environ, ENGINE_SERVER_PORT=str(s.get("server_port", 7243)), ENGINE_UI_PORT=str(s.get("ui_port", 8243)),
+    ports = shared()
+    env = dict(os.environ, ENGINE_SERVER_PORT=str(ports.server_port), ENGINE_UI_PORT=str(ports.ui_port),
                PATH=os.pathsep.join([str(Path(docker).parent), os.environ.get("PATH", "")]))  # its helpers live beside it
     return [docker, "compose", "-p", PROJECT, "--env-file", str(ENV_FILE), "-f", str(file or compose_file()), *args], env
 
@@ -964,16 +970,16 @@ def install(repos: list[str]) -> int:
         raise SystemExit("factory engine: Docker is required (the engine's Temporal runs in Docker)")
     add_repos(repos)
     ensure_env_file()
-    s = settings()
-    for key, default in (("server_port", 7243), ("ui_port", 8243)):
-        port = int(s.get(key, default))
+    ports = shared()
+    for key in ("server_port", "ui_port"):
+        port = int(getattr(ports, key))
         running = compose("ps", "--status", "running", "--quiet", check=False).stdout.strip()
         if port_taken(port) and not running:
             raise SystemExit(f"factory engine: port {port} ({key}) is taken; set {key} in {SETTINGS}")
     print("factory engine: starting the server (first start pulls images and creates the database)")
     for line in deploy():
         print(f"factory engine: {line}")
-    print(f"factory engine: UI http://localhost:{s.get('ui_port', 8243)} (namespace factory)")
+    print(f"factory engine: UI http://localhost:{ports.ui_port} (namespace factory)")
     return 0
 
 

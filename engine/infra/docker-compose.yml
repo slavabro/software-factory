@@ -60,7 +60,7 @@ services:
     volumes:
       - ./temporal/dynamicconfig.yaml:/etc/temporal/config/dynamicconfig/docker.yaml:ro
     ports:
-      - "127.0.0.1:${ENGINE_SERVER_PORT:-7243}:7233"
+      - "127.0.0.1:${ENGINE_SERVER_PORT:?the engine sets it from engine.toml server_port}:7233"
     healthcheck:
       test: ["CMD", "nc", "-z", "localhost", "7233"]
       interval: 10s
@@ -93,7 +93,7 @@ services:
       TEMPORAL_ADDRESS: temporal:7233
       TEMPORAL_DEFAULT_NAMESPACE: factory
     ports:
-      - "127.0.0.1:${ENGINE_UI_PORT:-8243}:8080"
+      - "127.0.0.1:${ENGINE_UI_PORT:?the engine sets it from engine.toml ui_port}:8080"
     logging: *logging
 
 volumes:

@@ -57,7 +57,10 @@ class Budget:
     monthly_call_count: int = 0
     daily_tokens: int = 0
     monthly_tokens: int = 0
+    # the share of a budget's limit at which it says it is approaching, then near, its limit (percent)
+    # chosen: how early a person wants to hear a budget is filling is theirs; spend sends no event before the limit
     warn: float = 75
+    # chosen: as warn, the second, louder line before the limit
     danger: float = 90
     hard: bool = False
     source: str = ""  # the file it came from

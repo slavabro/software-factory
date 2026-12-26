@@ -77,7 +77,9 @@ T = TypeVar("T")
 BODY_LIMIT = max(p.payload_bytes for p in hooks.PROVIDERS.values())
 # Kept files served as they are (in a sandbox); every other kept file shows as text.
 KEPT_TYPES = {**dict.fromkeys(keptpage.PAGES, "text/html; charset=utf-8"), **keptpage.PICTURES, ".pdf": "application/pdf"}
-COOKIE_MAX_AGE = 30 * 24 * 3600
+# The sign-in holds while desk.token stays the same (a changed token refuses it): kept as long as a browser keeps any.
+# source: draft-ietf-httpbis-rfc6265bis, "The Max-Age Attribute": a user agent caps Max-Age at 400 days
+COOKIE_MAX_AGE = 400 * 24 * 3600
 MARKER = "X-Factory-Desk"
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",

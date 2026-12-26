@@ -196,10 +196,9 @@ class RuleTests(Base):
         chain = {f"d{n}": flow_of({"id": "c", "block": "factory:flow", "flow": f"d{n + 1}"}) for n in range(4)}
         chain["d4"] = flow_of({"id": "leaf", "block": "repo:make"})
         deep = dataclasses.replace(project, processes={**project.processes, **chain})
-        self.assertEqual(deep.catalog.call_depth, 3)
-        self.assertEqual(callflow.expand(deep, "d1").problems, [])  # d1 → d2 → d3 → d4: three deep
-        self.assertEqual([s["id"] for s in callflow.expand(deep, "d1").steps], ["c.c.c.leaf"])
-        self.assertRefused(callflow.expand(deep, "d0"), "calls nest at most 3 deep")
+        self.assertEqual(callflow.expand(deep, "d1").problems, [])  # d1 → d2 → d3 → d4
+        self.assertEqual(callflow.expand(deep, "d0").problems, [])  # no depth of its own: a call never leads back,
+        self.assertEqual([s["id"] for s in callflow.expand(deep, "d0").steps], ["c.c.c.c.leaf"])  # so flows bound it
 
     def test_requires_reaches_every_called_step_so_a_deploy_inside_stays_behind_the_decision(self):
         ship = flow_of({"id": "push", "block": "repo:deploy", "env": "staging"})

@@ -659,6 +659,8 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         local, headers, _ = self.get(f"/?token={token}")  # this machine's own loopback still works, without Secure
         self.assertEqual(local, 303)
         self.assertNotIn("Secure", headers["set-cookie"])
+        # the token decides how long it holds: kept as long as a browser keeps any cookie (its 400-day cap)
+        self.assertIn(f"Max-Age={400 * 24 * 3600}", headers["set-cookie"])
 
     def test_status_tells_the_desk_from_another_program_on_its_port(self):
         self.assertEqual(desk_server.probe(self.port), "up")

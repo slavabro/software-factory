@@ -15,6 +15,7 @@ stop_grace = 30           # seconds stopped work (an agent session, a setup comm
 env_build_minutes = 30    # how long a shared environment's build ([worktree.env.*] build) may run before it is stopped
 retention_days = 30       # how long Temporal keeps a closed run's history (the namespace's retention): how far back
                           # a read of it looks (a flow's trigger figure; what a step, a check or a day usually takes)
+join_minutes = 15         # how long a fleet join code works, unused (it ends once used, or when a newer one is made)
 heartbeat_timeout_seconds = 180  # how long a running step's worker may go unheard before Temporal takes it as lost
                           # (factory_runtime/temporal/liveness.py): the one bound on any activity. A step itself takes what it takes.
                           # Also how often the upkeep pass looks for what was left behind (leftover test servers,
@@ -93,6 +94,7 @@ KEYS = {
     "heartbeat_timeout_seconds",
     "poll_seconds",
     "feed_reconcile_seconds",
+    "join_minutes",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 OWN_ACTIONS = {"repos": "add-repo and remove-repo", "unattended": "spend-on and spend-off", "feeds": "feed-set",
@@ -127,8 +129,8 @@ def local_time_zone() -> str:
 class EngineSettings:
     repos: tuple[str, ...] = ()
     server_host: str = "localhost"
-    server_port: int = 7243
-    ui_port: int = 8243
+    server_port: int = install.Shared.server_port  # host port of the engine's Temporal server (sfactory/engine.py)
+    ui_port: int = install.Shared.ui_port  # its UI's (sfactory/engine.py)
     unattended: bool = True
     max_parallel: int = field(default_factory=atonce.cores)  # run places on this machine, over every project
     glance: int = ui_tokens.GLANCE  # items a list shows besides what needs the person (sfactory/display.py)
@@ -150,6 +152,9 @@ class EngineSettings:
     # whose every read is a full one (delivery, support) is not changed by it
     # chosen: no event says a read of changes missed something: how long a miss may stand is a person's call
     feed_reconcile_seconds: int = 3600
+    # how long a fleet join code works, unused: it ends once used, or when a newer one is made
+    # chosen: an unused code is a credential lying around, and how long one may wait is a person's security call
+    join_minutes: int = 15
     time_zone: str = field(default_factory=local_time_zone)  # what flows' cron schedules mean
     machine: str = field(default_factory=install.default_machine)
     listen: str = "127.0.0.1:8245"
@@ -312,4 +317,6 @@ def parse(raw: dict[str, Any], path: Path | str = "engine.toml") -> EngineSettin
     for key in ("heartbeat_timeout_seconds", "poll_seconds", "feed_reconcile_seconds"):
         if key in raw and (type(raw[key]) is not int or raw[key] < 1):
             raise ValueError(f"{path}: {key} is a whole number of seconds, at least 1")
+    if "join_minutes" in raw and (type(raw["join_minutes"]) is not int or raw["join_minutes"] < 1):
+        raise ValueError(f"{path}: join_minutes is a whole number of minutes, at least 1")
     return EngineSettings(**raw)
