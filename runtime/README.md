@@ -23,7 +23,8 @@ login, so it installs in slim Docker images too.
 | `signal_with_start(client, …)` | start a workflow or join its run, delivering a signal atomically |
 
 `factory_runtime.testing`: `make_worker` (the production runner with the strict import policy), `time_skipping_env`,
-`local_env`, `query_eventually`.
+`local_env`, `after_each_task` and `query_eventually` (a check of a run made again after each workflow task its history
+records, never on a timer; the liveness bound only turns a hang into a failure).
 
 **Every worker that runs the runtime's workflows carries `Liveness`** (`temporal/liveness.py`): its activities have no
 time of their own, the worker beats for each while it runs, and one whose worker died goes to its retry policy within

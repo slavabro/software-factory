@@ -7,7 +7,6 @@ Imports only temporalio and the standard library: the workflow sandbox may re-im
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
 from typing import Any
 
 from temporalio import activity, workflow
@@ -39,14 +38,13 @@ def reset_gates() -> None:
 @workflow.defn(name="GoldenChildWorkflow")
 class GoldenChildWorkflow:
     """Echoes its input. With a dict input carrying `gate`, first waits on that gate (an activity the script
-    releases), so a Parallel run decides when the child finishes."""
+    releases), so a Parallel run decides when the child finishes. The gate has no time of its own: the worker's
+    Liveness gives it the one liveness bound (testing.make_worker)."""
 
     @workflow.run
     async def run(self, arg: Any = None) -> dict[str, Any]:
         if isinstance(arg, dict) and arg.get("gate"):
-            await workflow.execute_activity(
-                GATE_ACTIVITY, {"gate": arg["gate"]}, start_to_close_timeout=timedelta(hours=1)
-            )
+            await workflow.execute_activity(GATE_ACTIVITY, {"gate": arg["gate"]})
         return {"child": "GoldenChildWorkflow", "received": arg}
 
 
@@ -59,11 +57,12 @@ class GoldenFailingChildWorkflow:
 
 @workflow.defn(name="GoldenSlowChildWorkflow")
 class GoldenSlowChildWorkflow:
-    """Sleeps an hour: outlives a short `execution_timeout`."""
+    """Never ends by itself: what ends it is the `execution_timeout` its parent's step gives it (no time of its own to
+    outlast)."""
 
     @workflow.run
     async def run(self, arg: Any = None) -> dict[str, Any]:
-        await workflow.sleep(timedelta(hours=1))
+        await workflow.wait_condition(lambda: False)
         return {"child": "GoldenSlowChildWorkflow", "received": arg}
 
 
