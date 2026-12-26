@@ -12,6 +12,9 @@ A script step runs as the `flow_exec` activity. When the machine sleeps, its hea
 |---|------|--------|-------------|
 | 1 | `engine/engine/workflows/flow.py` | Modify | `_exec` catches a lost `flow_exec` and ends the step through `flow_end`, behind `workflow.patched("script-step-lost")`; `_drive` and `_exec_until_done` go on when the step ended interrupted or failed |
 | 2 | `engine/tests/test_flow_engine.py` | Modify | Tests: a script step lost while the machine slept runs again; one lost awake is the world's failure, retried |
+| 3 | `plugins/factory/sfactory/flow.py` | Modify | `end` lets the step's kind decide; `_close_script` is the tail `_execute` and a lost script step share |
+| 4 | `engine/engine/activities/flows.py` | Modify | `flow_end` passes the one sleep window (`_slept_since(begun, until)`) |
+| 5 | `tests/test_flow_causes.py` | Modify | A lost script step that moved HEAD ends `world`, not `contract`; `end` waits for a try still running |
 
 ## Technical Design
 
@@ -114,3 +117,4 @@ Reuse `SleptTimeoutTest` (`heartbeat_timeout_seconds: 10`, `isolation.slept`, `n
 
 - [ ] A `flow_exec` lost before its step row opened makes `flow_end` raise and the run ends `engine` as now. Recommended: leave it, because no step ran and no observed case needs more.
 - [ ] The review's bar found that `flow_end` ended a lost script step by the agent's rules (`_end`: HEAD moved means `contract`, no script round, a second sleep window). Recommended, and built: `flow.end` lets the step's kind decide. A lost script step ends through `_close_script`, the tail `_execute` now shares. The sleep decision for both kinds is made in `flow.end` and `_close_script` from the one window the activity gives (`_slept_since(begun, until)`). This widens the Files table by `plugins/factory/sfactory/flow.py`, `engine/engine/activities/flows.py` and `tests/test_flow_causes.py` (Modify).
+- [ ] The review's bar also found that the old `flow_exec` may still run when the step is ended as lost, and could end the new attempt's row. Recommended, and built: `end` runs under the step attempt's lock (`_one`), so it waits for a try still running and returns what that try recorded; the next attempt begins only after it.
