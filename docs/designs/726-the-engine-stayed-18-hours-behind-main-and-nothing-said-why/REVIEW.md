@@ -3,7 +3,7 @@
 **Verdict.** The rescue could stay silent for ten different reasons; each is now a named reason carried in the delivery feed's own result and shown on the Desk's "engine is older" finding. The likely cause of the 18 hours is fixed too: the rescue judged CI with a default policy instead of the repo's own gate. Retired worker logs are kept, and the repeated `rollout.succeeded` is fixed by remembering rollout ids.
 
 **What you decide**
-- Approve that the first read after this ships takes stock of rollouts once (a rollout appearing in that one minute is not sent), because the old state file cannot tell a widened read from news; the alternative, a store version bump, opens a bigger gap.
+- Approve that the old state file is seeded from what it already told (its `failed`/`healthy` lists), so no minute is missed: a rollout appearing in the first read after the upgrade is sent once.
 - Approve that the "needs you" line of `reconcile` stays as it is; the finding on the Desk, API and CLI carries the reason.
 
 **Big picture**
@@ -31,11 +31,11 @@
 - `engine/engine/ops.py`
   `snapshot` reads the delivery feed's message and passes each repo's problem through `rescue.explain`, so the Desk, API and CLI say the reason
 - `plugins/factory/sfactory/engine.py`
-  `source_ci_gate` (the source's code reads the repo's `[ci]`, kept per source commit); `retire` moves the worker log to `logs/retired/`; `prune_retired_logs`
+  `READS_CODE` also prints the repo's `[ci]`; `source_reads` (the one runner of the source's code) returns it, `newer_reads` is its yes/no; `retire` moves the worker log to `logs/retired/`; `prune_retired_logs`
 - `engine/engine/activities/upkeep.py`
   the upkeep pass (`sweep_test_servers`) calls `prune_retired_logs` at `settings.retention_days`
 - `engine/engine/watch.py`
-  a rollout is news by its id: told ids are kept (bounded by the retention), a read that widens sends none twice; `watch` passes the retention
+  a rollout is news by its id: told ids are kept (bounded by the retention), seeded from the old `failed`/`healthy` memory when `told` is absent, a read that widens sends none twice; `watch` passes the retention
 - `engine/tests/test_feeds.py`
   the `RescueTest` cases move to `test_rescue.py`; the delivery read test asserts the message
 - `engine/tests/test_production_flows.py`
@@ -43,8 +43,12 @@
 - `engine/tests/test_flow_engine.py`
   the upkeep sweep prunes retired worker logs at the settings' retention
 - `tests/test_engine_install.py`
-  `retire` keeps the log; `prune_retired_logs`; `source_ci_gate` reads the repo's gate with the source's code and is kept per source commit
+  `retire` keeps the log; `prune_retired_logs`; `source_reads` returns the repo's `[ci]` from the one subprocess `newer_reads` already ran
+- `engine/engine/schedules.py`
+  `Committed.source_ci`: a behind repo's `[ci]` as the source's code read it, kept with the read per repo and source commit; `_read_committed` calls `install.source_reads`
+- `engine/tests/test_ops.py`
+  the patch of `install.newer_reads` in `schedules` becomes one of `install.source_reads`
 - `docs/designs/engine.md`
   the rescue paragraph (D-52): the reasons, the repo's own CI gate, the message; production events: told ids; retired logs
 
-Totals: 2 new, 10 modified, 0 deleted
+Totals: 2 new, 12 modified, 0 deleted

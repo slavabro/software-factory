@@ -19,15 +19,17 @@ calls plumbing blocks shipping for ever), keeps a retired build's worker log for
 | 1 | `engine/engine/rescue.py` | Create | `Reason`, `Verdict`, `judge` (the old `rescue`, one reason per cause, CI judged by the repo's own gate), `explain` (the feed's message on the "engine behind" finding) |
 | 2 | `engine/engine/feedkinds.py` | Modify | `rescue` and its body leave; `_delivery_read` calls `rescue.judge` and puts the verdict's line first in the feed's message |
 | 3 | `engine/engine/ops.py` | Modify | `snapshot` reads the delivery feed's message and passes each repo's problem through `rescue.explain`, so the Desk, API and CLI say the reason |
-| 4 | `plugins/factory/sfactory/engine.py` | Modify | `source_ci_gate` (the source's code reads the repo's `[ci]`, kept per source commit); `retire` moves the worker log to `logs/retired/`; `prune_retired_logs` |
+| 4 | `plugins/factory/sfactory/engine.py` | Modify | `READS_CODE` also prints the repo's `[ci]`; `source_reads` (the one runner of the source's code) returns it, `newer_reads` is its yes/no; `retire` moves the worker log to `logs/retired/`; `prune_retired_logs` |
 | 5 | `engine/engine/activities/upkeep.py` | Modify | the upkeep pass (`sweep_test_servers`) calls `prune_retired_logs` at `settings.retention_days` |
-| 6 | `engine/engine/watch.py` | Modify | a rollout is news by its id: told ids are kept (bounded by the retention), a read that widens sends none twice; `watch` passes the retention |
+| 6 | `engine/engine/watch.py` | Modify | a rollout is news by its id: told ids are kept (bounded by the retention), seeded from the old `failed`/`healthy` memory when `told` is absent, a read that widens sends none twice; `watch` passes the retention |
 | 7 | `engine/tests/test_rescue.py` | Create | one test per `Reason`; each through the Desk finding; the 25 Dec replay; plumbing red ships, gating red holds |
 | 8 | `engine/tests/test_feeds.py` | Modify | the `RescueTest` cases move to `test_rescue.py`; the delivery read test asserts the message |
 | 9 | `engine/tests/test_production_flows.py` | Modify | same rollout twice is one event; interleaved times both sent; a wide read after a narrow one sends nothing; the bounded-memory test follows the retention |
 | 10 | `engine/tests/test_flow_engine.py` | Modify | the upkeep sweep prunes retired worker logs at the settings' retention |
-| 11 | `tests/test_engine_install.py` | Modify | `retire` keeps the log; `prune_retired_logs`; `source_ci_gate` reads the repo's gate with the source's code and is kept per source commit |
-| 12 | `docs/designs/engine.md` | Modify | the rescue paragraph (D-52): the reasons, the repo's own CI gate, the message; production events: told ids; retired logs |
+| 11 | `tests/test_engine_install.py` | Modify | `retire` keeps the log; `prune_retired_logs`; `source_reads` returns the repo's `[ci]` from the one subprocess `newer_reads` already ran |
+| 12 | `engine/engine/schedules.py` | Modify | `Committed.source_ci`: a behind repo's `[ci]` as the source's code read it, kept with the read per repo and source commit; `_read_committed` calls `install.source_reads` |
+| 13 | `engine/tests/test_ops.py` | Modify | the patch of `install.newer_reads` in `schedules` becomes one of `install.source_reads` |
+| 14 | `docs/designs/engine.md` | Modify | the rescue paragraph (D-52): the reasons, the repo's own CI gate, the message; production events: told ids; retired logs |
 
 No rules file (skills, `.factory.toml`, `.factory/`) changes. No store is added or versioned: `stores.py` is untouched.
 
@@ -89,13 +91,16 @@ only value that starts a deploy; `level` (every repo reads) is not a hold; the o
 Count, once: eight `return []` statements, ten causes, twelve values (the ten, `gate`, `shipping`); one (`level`) says
 nothing and one (`shipping`) starts work.
 
-**The cause, fixed.** `install.source_ci_gate(source)` asks the deploy source's own code (a process of its own, the way
-`install.newer_reads` does, so it never meets the running build's modules) to read the source repo's `[ci] gate` and
-`[ci] plumbing` at `origin/<branch>`, and returns `(gate, plumbing)`. The rescue builds
-`deploy_releases.Policy(gate_check=gate, non_gating=plumbing)` and passes that to `merges`: the two fields CI's verdict
-depends on (`deploy_releases._SETTLED`'s key is exactly `(gate_check, non_gating)`), with the same `judge` delivery uses.
-The read is kept per source commit (the key is `source.head()`), as `schedules.read_committed` keeps a read per commit
-of the repo and of the source. It never reads an error's words and adds no setting: the gate is the repo's own.
+**The cause, fixed.** The rescue judges CI with the deploy source's own `[ci] gate` and `[ci] plumbing`
+(`deploy_releases.Policy(gate_check=gate, non_gating=plumbing)`, the two fields CI's verdict depends on:
+`deploy_releases._SETTLED`'s key is `(gate_check, non_gating)`), the same `judge` delivery uses. It gets them from
+`schedules.read_committed(source.root)`, the one kept read of a repo per commit and per source commit: a source the
+running build reads gives `cfg.ci`; a source it refuses (the case here) gives `Committed.source_ci`, which the **one
+runner of the source's code** returned. That runner is `install.newer_reads`' subprocess (`READS_CODE`): it now also
+prints the repo's `[ci]`, `install.source_reads` returns it, and `newer_reads` is its yes/no. So there is no second way
+to run the source's code, no second subprocess and no second cache: one process, kept by the key `read_committed`
+already has (the repo's commit and the source's). A source whose settings cannot be read at all is `gate`: a fact,
+never a default policy. No setting is added: the gate is the repo's own.
 
 **One owner, every face.** The reason is `FeedResult.message` of the delivery feed (`feed/machine/delivery`): the
 feed workflow keeps it, and `engine.feeds` (the Desk, the API's `/engine/feeds`, `factory engine feeds`) already shows
@@ -118,9 +123,13 @@ retired logs whose file time is older. So the pruning does not wait for another 
 `watch.changes` keeps `mine["told"]`: `{rollout id: its start time}` for every healthy or failed rollout it sent or
 took stock of. A rollout is news when its id is not in `told` and it started inside the retention (`kept`). An id older
 than the retention is dropped from `told` and is not news either, so the two cannot disagree: the memory is bounded by
-the retention (the existing setting), not by the last window. A `told` that is absent (a file written before it) takes
-stock of this read, as the module's "take stock" rule already says; the file's version does not change (a new version
-would start every instance's state empty and open a gap in events; the extra key is ignored by an older build).
+the retention (the existing setting), not by the last window. A `told` that is absent (a file written before it) is **seeded from the memory that
+already exists**: the ids in `mine["failed"]` and `mine["healthy"]`, which are what was already told. It is not a take-stock
+of the current read, so a rollout that appears during the first read after the upgrade is not in the seed and is sent
+once. An instance with neither old key has never read rollouts: it takes stock, as the module's rule says. The seeds have
+no start time of their own: each takes the start from the read when it is in it, else `now`, so it is dropped after the
+retention like any other. The file's version does not change (a new version would start every instance's state empty and
+open a gap in events; the extra key is ignored by an older build).
 `mine["failed"]` and `mine["healthy"]` (the last window) are dropped, `told` replaces them; `outcomes` stays (it is what
 a rollout reads, `HELD`).
 
@@ -191,10 +200,13 @@ def judge(settings: EngineSettings) -> Verdict:
         return Verdict(Reason.NOHEAD, detail="the deploy source has no commit")
     if head == running:
         return Verdict(Reason.CURRENT, head, f"the engine runs the deploy source's newest commit {head[:7]}")
-    try:
-        gate, plumbing = install.source_ci_gate(source)
-    except enginesource.SourceError as e:
-        return Verdict(Reason.GATE, detail=f"the deploy source's code could not read the repo's CI gate: {str(e)[:300]}")
+    own = schedules.read_committed(source.root)  # the source's own settings: kept per commit, read by its code when this build can't
+    if own.cfg is not None:
+        gate, plumbing = own.cfg.ci.gate, tuple(own.cfg.ci.plumbing)
+    elif own.source_ci is not None:
+        gate, plumbing = own.source_ci.gate, own.source_ci.plumbing
+    else:
+        return Verdict(Reason.GATE, detail=f"the deploy source's own CI settings cannot be read: {own.problem}")
     policy = deploy_releases.Policy(gate_check=gate, non_gating=plumbing)
     try:
         found = deploy_releases.merges(source.root, source.branch(), policy, running=(running,) if running else ())
@@ -285,42 +297,84 @@ async def snapshot(client: Client, settings: EngineSettings) -> EngineSnapshot:
 ```
 
 ```python
-# plugins/factory/sfactory/engine.py  (beside READS_CODE and newer_reads; `json` is imported already)
-# What the source checkout's own code makes of a repo's CI settings: its gate and its plumbing globs.
-CI_GATE_CODE = """
+# plugins/factory/sfactory/engine.py  (READS_CODE and newer_reads change; `dataclass` and `json` are imported: add
+# `from dataclasses import dataclass` and `import json` when the file lacks them)
+READS_CODE = """
 import json, sys
 sys.path.insert(0, sys.argv[1])
-from sfactory import config
+from sfactory import config, flow
 cfg = config.load_ref(sys.argv[2], sys.argv[3])
+with flow.at_ref(sys.argv[2], sys.argv[3]):
+    pass
 print(json.dumps({"gate": cfg.ci.gate, "plumbing": list(cfg.ci.plumbing)}))
 """
 
-_CI_GATES: dict[str, tuple[str, tuple[str, ...]]] = {}  # by the source's commit: what it read of the repo's [ci]
+
+@dataclass(frozen=True)
+class SourceRead:
+    """What the deploy source's code made of a repo's settings: its CI gate and plumbing (what CI's verdict on a commit
+    depends on)."""
+    gate: str
+    plumbing: tuple[str, ...]
 
 
-def source_ci_gate(source: enginesource.Source) -> tuple[str, tuple[str, ...]]:
-    """The deploy source's own `[ci] gate` and `[ci] plumbing`, as its code reads them at its default branch: what the
-    running build may not be able to read of a repo ahead of it, and what CI's verdict on a commit depends on. Kept per
-    source commit (a commit's config does not change). SourceError says what could not be read. A read of our own code:
-    the activity that asks it bounds how long."""
-    head = source.head() or ""
-    if head and head in _CI_GATES:
-        return _CI_GATES[head]
+def source_reads(root: Path, ref: str) -> SourceRead | None:
+    """What the deploy source's code (what a deploy would build) reads of `ref` of the repo at `root`, when it reads it
+    without a refusal while the running build does not: the repo moved ahead of the engine (a key, a section, a flow
+    field this build predates), which is not the repo's mistake and is put right by a deploy. The one runner of the
+    source's code. It asks the code, never reads the error's words. None when nothing can be said (no deploy source,
+    none on disk, a source already at this build's commit, the check failing). A read of our own code: the activity that
+    asks it bounds how long."""
+    try:
+        source = deploy_source()
+    except enginesource.SourceError:
+        return None
     plugin = source.root / "plugins" / "factory"
     if not (plugin / "sfactory").is_dir():
-        raise enginesource.SourceError(f"{source.root} has no plugins/factory/sfactory to read it with")
+        return None
+    build = current_build()
     try:
-        done = subprocess.run([sys.executable, "-c", CI_GATE_CODE, str(plugin), str(source.root), f"origin/{source.branch()}"],
+        if build and build_commit(build) == source.head():
+            return None  # the engine already runs that very commit: a refusal is the repo's own
+    except OSError:
+        pass
+    try:
+        done = subprocess.run([sys.executable, "-c", READS_CODE, str(plugin), str(root), ref],
                               capture_output=True, text=True)
-    except OSError as e:
-        raise enginesource.SourceError(str(e)) from None
+    except OSError:
+        return None
     if done.returncode != 0:
-        raise enginesource.SourceError((done.stderr or done.stdout).strip()[-300:] or "its code refused the config")
-    got = json.loads(done.stdout)
-    read = (str(got["gate"]), tuple(str(p) for p in got["plumbing"]))
-    if head:
-        _CI_GATES[head] = read
-    return read
+        return None
+    got = json.loads(done.stdout.strip().splitlines()[-1])
+    return SourceRead(str(got["gate"]), tuple(str(p) for p in got["plumbing"]))
+
+
+def newer_reads(root: Path, ref: str) -> bool:
+    """True when the deploy source's code reads `ref` of the repo at `root` and the running build does not: the repo
+    moved ahead of the engine (`source_reads`)."""
+    return source_reads(root, ref) is not None
+```
+
+```python
+# engine/engine/schedules.py  (Committed gains one field; `_read_committed`'s two refusals call `source_reads`;
+# `install` is imported already. The rest of the function is as it is.)
+@dataclass(frozen=True)
+class Committed:
+    """A repo as its already-fetched default branch sets it up: the one read behind reconcile, status and the Desk."""
+    root: Path
+    project: str  # its repository id (sfactory/identity.py)
+    ref: str  # origin/<default>
+    cfg: Any = None  # sfactory Config; None when there is a problem
+    processes: dict[str, dict[str, Any]] = field(default_factory=dict)  # flow id → the flow as merged
+    problem: Problem | None = None
+    waited: frozenset[str] = frozenset()  # the events a step of its flows may wait on (flow.events_waited)
+    source_ci: install.SourceRead | None = None  # a repo this build refuses and the deploy source reads: its [ci] as that code read it
+
+
+# in _read_committed, the first refusal (the same for the second, with `cfg.project` as its name):
+    except Exception as e:  # noqa: BLE001 — a refused key, a TOML syntax error: the reader's own words
+        if (ahead := install.source_reads(root, ref)) is not None:
+            return Committed(root, name, ref, problem=behind(str(e)), source_ci=ahead)
 ```
 
 ```python
@@ -385,6 +439,9 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: ti
             failed = [r for r in rollouts if r.outcome == "failed" and _recent(str(r.started), cutoff)]
             healthy = [r for r in rollouts if r.outcome in HEALTHY and _recent(str(r.started), cutoff)]
             told: dict[str, str] | None = mine.get("told")  # id -> start, of each rollout sent or taken stock of
+            if told is None and ("failed" in mine or "healthy" in mine):  # a file from before `told`: what it already told
+                here = {_key(r): str(r.started) for r in rollouts}
+                told = {i: here.get(i, now.isoformat()) for i in (*mine.get("failed", ()), *mine.get("healthy", ()))}
             have = {k: s for k, s in (told or {}).items() if _recent(s, cutoff)}
             for r in (*reversed(failed), *reversed(healthy)):
                 if told is not None and _key(r) not in have:
@@ -412,15 +469,16 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: ti
 |---|---|---|
 | Where the reason lives | the delivery feed's `FeedResult.message`, read from `engine.feeds` | the one place every face already reads; no new store (principles.reuse, rule 12) |
 | Reason set | an enum, one value per cause; a test per value, and one that fails when a value has no test | a typed state, not sentences to parse; a new exit must add a value |
-| The cause | `source_ci_gate`: the source's code reads the repo's `[ci]`; `Policy(gate_check, non_gating)` | the rescue judged by a policy the repo does not have; the source's code can read what the running build cannot |
-| Kept per source commit | `_CI_GATES[source.head()]` | the repo's config at a commit does not change; same rule as `schedules.read_committed` |
+| The cause | `Policy(gate_check, non_gating)` from the source's own `[ci]` | the rescue judged by a policy the repo does not have |
+| How the gate is read | through `install.source_reads`, the runner `newer_reads` already uses (`READS_CODE`), carried on `Committed.source_ci` | one way to run the source's code, one subprocess, one cache key (`read_committed`'s: repo commit and source commit); a new `source_ci_gate` subprocess would be a second way (the person's review) |
 | Burst identity | told ids, `{id: start}`, bounded by `retention_days` | an id is the rollout's identity; a start-time mark skips a rollout whose time is earlier than another told; retention is the setting that already says how far history is kept |
 | Store version | unchanged (v2); `told` is an added key | a new version empties every state and opens a gap in events; an older build ignores the key |
+| `told` absent | seeded from `failed` and `healthy` (what was already told), not from the current read | a take-stock of the current read would drop a rollout that appears in the first minute after the upgrade (the person's review) |
 | Worker log | moved at `retire`, pruned by the upkeep pass at `retention_days` | the log is kept as long as the run log; pruning does not wait for another retire |
 
 ## Principles
 
-- principles.reuse: the delivery feed's result and `engine.feeds`, the repo `Problem`, `schedules.read_committed`'s per-commit rule, `install.newer_reads`' source-code read, `TestServerSweep`, `Shared`/`retention_days` and `watch`'s state are reused; no store, page, read or setting is added.
+- principles.reuse: the delivery feed's result and `engine.feeds`, the repo `Problem`, `schedules.read_committed` and its per-commit key, `install.newer_reads`' one runner of the source's code (now `source_reads`), `TestServerSweep`, `Shared`/`retention_days` and `watch`'s state are reused; no store, page, read or setting is added.
 - principles.a-flow: delivery stays the flow-bound feed; the rescue only types its outcome and starts the deploy as before.
 - principles.generic: no project named; any repo ahead of the engine, any deploy source, any record, any CI gate.
 - principles.root-cause: silent exits become a typed state; the wrong CI policy is replaced by the repo's own; the burst's comparison against a window becomes a comparison against every id told, with the evidence (3 keys held, ~100 read, 107 events, distinct ids) in the research.
@@ -428,7 +486,7 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: ti
 - principles.prior-art: Kubernetes' `status.conditions` (a reason and message for every held state, shown where the object is) and Temporal's own failure cause; at-least-once dedupe by id, as the module's outbox already does.
 - principles.scales: a new reason is one enum value and one test; the told set is bounded by the retention.
 - principles.a-setting: no new value a person tunes; the retention and the repo's `[ci]` are existing settings.
-- principles.one-owner: `engine/rescue.py` owns the verdict; the feed's result is the one copy; `install.source_ci_gate` is the one reader of the gate by the source's code.
+- principles.one-owner: `engine/rescue.py` owns the verdict; the feed's result is the one copy; `install.source_reads` is the one runner of the source's code, and `Committed.source_ci` the one copy of its answer.
 - principles.one-pattern: no new UI part; the Desk finding's existing words and "What to do".
 - principles.decision-first: the finding states the older engine and the reason first, then what to do.
 - principles.no-magic-values: the verdict follows state (running commit, source head, the repo's gate, CI verdicts); retention is the existing setting; no timer decides a hold.
@@ -436,14 +494,14 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: ti
 
 ## Constraints & Verification
 
-- Names: `engine/engine/rescue.py` (`Reason`, `Verdict`, `judge`, `explain`); `install.source_ci_gate`, `install.keep_worker_log`, `install.prune_retired_logs`, `install.retired_logs`.
+- Names: `engine/engine/rescue.py` (`Reason`, `Verdict`, `judge`, `explain`); `install.source_reads`, `install.SourceRead`, `install.keep_worker_log`, `install.prune_retired_logs`, `install.retired_logs`.
 - `Reason` is a fixed set: `judge` returns no other; a held verdict is never an empty message (`Verdict.line` is empty only for `level`).
 - `judge` raises nothing it knows of; an unexpected exception is the feed's own failure (the feed records it), never swallowed to a sentence.
-- `source_ci_gate` never reads an error's words to classify; an unreadable gate is `gate`, a fact, not a guess to carry on with (no default policy as a fallback).
+- No second runner of the source's code: `source_reads` is the only caller of `READS_CODE`. It never reads an error's words to classify; an unreadable source CI setting is `gate`, a fact, not a guess to carry on with (no default policy as a fallback). The source's own settings are read at `origin/<its default branch>`, the branch `source.refresh()` fetched.
 - A stale message cannot hold: the feed rewrites it at every read (a push or its pull), never a timer here.
 - `told` is written whole with the rest of the state, before the events are sent from the outbox (`flows.owe`), as today; no new write path.
 - Rule 5 untouched: `level` adds nothing to the message or the Desk.
-- Not to do: no `Reason` read back from words; no second store of the verdict; no start-time mark for rollouts; no store version bump; no timer to retry; no new setting.
+- Not to do: no `source_ci_gate`, no second subprocess or cache for the source's code; no take-stock of the current read to seed `told`; no `Reason` read back from words; no second store of the verdict; no start-time mark for rollouts; no store version bump; no timer to retry; no new setting.
 - Change of state: the deploy is still started by `enginedeploy.start` from the flow-bound feed read.
 
 ## Testing Approach
@@ -453,27 +511,28 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: ti
 | 1 | one test per `Reason` | `engine/tests/test_rescue.py` | unit (engine suite) | each cause returns its reason with the facts in `detail`; only `shipping` starts a deploy; a test iterates `Reason` and fails when a value has no case |
 | 2 | each reason on the Desk | `engine/tests/test_rescue.py` | unit | `ops.snapshot` with the delivery feed's message stubbed to each verdict's line: an "engine behind" repo's `problem.detail` and `fix` carry it; a "settings" problem and an empty message change nothing; the engine page text shows it |
 | 3 | plumbing red ships, gating red holds | `engine/tests/test_rescue.py` | unit | `merges` runs the real `ci` over stubbed check runs: a plumbing check red with the gating checks green is `shipping`; the gating check red is `unpassed` naming it; under the old default `Policy()` the first is `unpassed` (the 25 Dec shape, fails before the fix) |
-| 4 | gate read once per source commit | `tests/test_engine_install.py` | unit | `source_ci_gate` returns the source's `[ci] gate`/`plumbing` read by its code (a fixture source with a newer key the running build refuses); a second call at the same head does not run the process; a new head does; an unreadable config raises `SourceError` |
+| 4 | one runner, carries the gate | `tests/test_engine_install.py` | unit | `source_reads` returns the source's `[ci] gate`/`plumbing` from the one subprocess (a fixture source with a newer key the running build refuses); `newer_reads` is its yes/no (the existing cases hold); a refused config, no source, and a source at the build's commit are None; the file has one `subprocess.run` of `READS_CODE` |
+| 4b | gate kept with the read | `engine/tests/test_rescue.py` | unit | `read_committed` of a refused repo carries `source_ci`, and a second read at the same commits runs `source_reads` once; `judge` takes the gate from `cfg.ci` when the source reads, from `source_ci` when it is refused, and is `gate` with neither |
 | 5 | feed message | `engine/tests/test_feeds.py` | unit | `_delivery_read`'s message starts with the verdict's line, empty only on `level` |
 | 6 | same rollout read twice | `engine/tests/test_production_flows.py` | unit | a rollout id in two reads is one event; a duplicate in one read is one event |
 | 7 | interleaved times | `engine/tests/test_production_flows.py` | unit | two rollouts, the later-told one with the earlier start: both sent |
-| 8 | widening window | `engine/tests/test_production_flows.py` | unit | state told 3; a read of 100 older rollouts (as the engine switch) sends none; a new id sends one; a state with no `told` takes stock; an id older than the retention is not news and is dropped |
+| 8 | widening window | `engine/tests/test_production_flows.py` | unit | state told 3; a read of 100 older rollouts (as the engine switch) sends none; a new id sends one; a state with no `told` and old `failed`/`healthy` is seeded from them: a rollout in the first read after the upgrade is sent once, a told one is not; a state with neither takes stock; an id older than the retention is not news and is dropped |
 | 9 | bounded memory | `engine/tests/test_production_flows.py` | unit | the existing "what it remembers" test follows the retention: 60 rollouts spaced in time keep only those inside it |
 | 10 | log kept, then pruned | `tests/test_engine_install.py` | unit | `retire` moves the log to `logs/retired/`; `prune_retired_logs` removes one whose mtime (set with `os.utime`) is past the retention and keeps a younger |
 | 11 | upkeep prunes | `engine/tests/test_flow_engine.py` | unit | `sweep_test_servers` removes a retired log older than `settings.retention_days` |
 
-Fixtures reused: `RescueTest`'s patched `schedules.desired`, `deploy_source`, `merges`, `enginedeploy` (moved with its tests to `test_rescue.py`); `test_production_flows.py`'s `view`, `failed`, `minutes`; `test_flow_engine.py`'s sweep case and `self.settings`; `tests/test_engine_install.py`'s newer-reads source fixture (line ~730); the temp-state `EngineSettings`. No test sleeps.
+Fixtures reused: `RescueTest`'s patched `schedules.desired`, `deploy_source`, `merges`, `enginedeploy` (moved with its tests to `test_rescue.py`); `test_production_flows.py`'s `view`, `failed`, `minutes`; `test_flow_engine.py`'s sweep case and `self.settings`; `tests/test_engine_install.py`'s newer-reads source fixture (line ~730); `test_ops.py`'s refused-repo case (line ~314); the temp-state `EngineSettings`. No test sleeps.
 
 ## Implementation Checklist
 
-1. Add `source_ci_gate`, `retired_logs`, `keep_worker_log`, `prune_retired_logs` and the `retire` change to `plugins/factory/sfactory/engine.py`.
-2. Create `engine/engine/rescue.py` as in Code Examples.
+1. Modify `plugins/factory/sfactory/engine.py`: `READS_CODE` prints the `[ci]`, add `SourceRead` and `source_reads`, make `newer_reads` its yes/no; add `retired_logs`, `keep_worker_log`, `prune_retired_logs` and the `retire` change. Modify `engine/engine/schedules.py`: `Committed.source_ci` and the two `source_reads` calls.
+2. Create `engine/engine/rescue.py` as in Code Examples (the gate from `schedules.read_committed(source.root)`).
 3. Modify `engine/engine/feedkinds.py`: delete `rescue`, call `rescue.judge` in `_delivery_read`, drop the imports no longer used.
 4. Modify `engine/engine/ops.py`: `_delivery_said` and the explained repos in `snapshot`.
 5. Modify `engine/engine/activities/upkeep.py`: prune retired worker logs in the sweep.
-6. Modify `engine/engine/watch.py`: `_recent`, `told`, the retention parameter, its caller, and the module docstring's "At least once, never twice" paragraph.
+6. Modify `engine/engine/watch.py`: `_recent`, `told` (seeded from `failed`/`healthy` when absent), the retention parameter, its caller, and the module docstring's "At least once, never twice" paragraph.
 7. Create `engine/tests/test_rescue.py` (tests 1-3) and move the `RescueTest` cases there; modify `engine/tests/test_feeds.py` (test 5).
-8. Modify `engine/tests/test_production_flows.py` (tests 6-9), `engine/tests/test_flow_engine.py` (test 11) and `tests/test_engine_install.py` (tests 4, 10).
+8. Modify `engine/tests/test_production_flows.py` (tests 6-9), `engine/tests/test_flow_engine.py` (test 11) `tests/test_engine_install.py` (tests 4, 10), `engine/tests/test_ops.py` (the patch moves to `source_reads`) and test 4b in `engine/tests/test_rescue.py`.
 9. Modify `docs/designs/engine.md`: the reasons and the repo's own gate, the message as the one copy, told ids, retired logs.
 10. Run the tests named in Testing Approach and fix what they report.
 
@@ -482,7 +541,8 @@ Fixtures reused: `RescueTest`'s patched `schedules.desired`, `deploy_source`, `m
 - [ ] `engine/engine/rescue.py` has a `Reason` for each cause of the old `rescue` plus `gate`, and `judge` has no `return []` (test 1).
 - [ ] No `rescue` store: `plugins/factory/sfactory/stores.py` is unchanged and the verdict is the delivery feed's `FeedResult.message` (test 5).
 - [ ] With a plumbing check red and the gating checks green, `judge` ships; with the gating check red it returns `unpassed` naming it (test 3).
-- [ ] `install.source_ci_gate` reads the repo's `[ci]` with the source's code, once per source commit (test 4).
+- [ ] `install.source_reads` is the only runner of `READS_CODE`; the source's `[ci]` reaches `rescue.judge` through `Committed.source_ci`, kept per repo and source commit (tests 4, 4b).
+- [ ] A rollout that appears during the first read after the upgrade (state with `failed`/`healthy`, no `told`) is sent once (test 8).
 - [ ] A held verdict shows in the "engine behind" finding of `ops.snapshot`, hence the Desk, the API and `factory engine status` (test 2).
 - [ ] `retire` leaves the worker log in `logs/retired/`, and the upkeep sweep removes it past `retention_days` (tests 10, 11).
 - [ ] The same rollout read twice is one event; two rollouts with interleaved start times are both sent; a widened read sends no told rollout; `production-events` stays version 2 (tests 6-8).
@@ -491,7 +551,7 @@ Fixtures reused: `RescueTest`'s patched `schedules.desired`, `deploy_source`, `m
 ## Open Questions
 
 - [x] Does the rescue find the cause first? Decision (by the person's review): fix the likely cause now (the default `Policy()`), and keep every reason typed so a different cause names itself. The log of the stall is gone, so no replay from disk proves which one held; the design rests on the code's behaviour and the evidence above.
-- [ ] A `told` that is absent (a state file written before this change) takes stock of its first read, so a rollout that appears in that one minute is not sent. Recommended: accept; it is the module's existing take-stock rule and the only way not to send the old history once more (the file's version does not change).
+- [x] A `told` that is absent: decision (the person's review): seed it from the existing `failed`/`healthy` memory, not a take-stock, so no minute is missed.
 - [ ] `reconcile`'s "needs you" report line (`schedules.reconcile`) does not carry the reason, only the Desk/API/CLI snapshot does. Recommended: leave it; the line is a one-off report, and the finding that stays is the snapshot's.
 - [ ] Path `level` shows no finding. Recommended: keep, since the finding needs a repo the engine cannot read.
 - [ ] The engine can also be behind with every repo readable (delivery ships it then, as a rollout of its own). Recommended: out of scope.
