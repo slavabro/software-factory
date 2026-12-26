@@ -835,12 +835,13 @@ class EngineInstallTest(unittest.TestCase):
     def test_what_the_build_reads_at_run_time_is_part_of_its_id_not_only_the_code(self):
         repo = self.checkout()
         first = engine.build_id(repo)
-        for rel in ("plugins/factory/reports/default.html", "plugins/factory/templates/readme.md", "plugins/factory/sdlc/flows/x.json"):
+        for rel in ("plugins/factory/reports/default.html", "plugins/factory/templates/readme.md", "plugins/factory/sdlc/flows/x.json",
+                    "engine/infra/docker-compose.yml"):  # the server's images: each deploy applies its build's copy
             path = repo / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("one\n")
             made = engine.build_id(repo)
-            self.assertNotEqual(made, first, rel)  # a changed template or flow is a new build, never the old copy relabelled
+            self.assertNotEqual(made, first, rel)  # a changed template, flow or image is a new build, never the old copy relabelled
             path.write_text("two\n")
             self.assertNotEqual(engine.build_id(repo), made, rel)
             first = engine.build_id(repo)
