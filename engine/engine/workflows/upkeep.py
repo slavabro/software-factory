@@ -1,4 +1,4 @@
-"""TestServerSweep: the engine's upkeep pass, every 10 minutes (a Temporal Schedule, `upkeep/test-servers`, reconciled by
+"""TestServerSweep: the engine's upkeep pass, once per liveness bound (a Temporal Schedule, `upkeep/test-servers`, reconciled by
 engine/schedules.py), always there. It stops the Temporal test servers whose test run is gone (activities/upkeep.py),
 and it is the one net for what could not be sent when it happened: the news owed, and the signals a waiting run missed
 (`send_missed`: activities/flows.py, ops.tell_waiters). Each is one try: the next tick is the retry."""

@@ -635,15 +635,19 @@ def _deploy_source() -> dict[str, Any]:
 
 
 def _engine_set(ctx: Ctx, values: dict[str, str]) -> Any:
-    """Set engine.toml keys; a key the Temporal namespace carries (its retention) is applied to it at once. With the
-    engine's server out of reach, the worker applies it when it next starts (ops.ensure_namespace)."""
+    """Set engine.toml keys; a key Temporal carries is applied to it at once: the namespace's retention, and the
+    ticks its schedules and feeds keep (ops.reconcile). With the engine's server out of reach, the worker's start
+    applies the retention and the next reconcile the ticks."""
     change = ops.set_engine_settings(ctx.settings, values, ENGINE_SET, who=ctx.who)
-    if "retention_days" in values:
-        fresh = settings_mod.load()
-        try:
+    fresh = settings_mod.load()
+    ticks = {"poll_seconds", "feed_reconcile_seconds"} & set(values)
+    try:
+        if ticks:
+            ctx.on_engine(lambda c: ops.reconcile(c, fresh, who=ctx.who))  # the namespace's retention with them
+        elif "retention_days" in values:
             ctx.on_engine(lambda c: ops.ensure_namespace(c, fresh))
-        except Exception:  # noqa: BLE001 — written; the worker's start applies it
-            pass
+    except Exception:  # noqa: BLE001 — written; the worker's start applies it
+        pass
     return change
 
 

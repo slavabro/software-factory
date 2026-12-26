@@ -195,8 +195,8 @@ itself, is trust (D-7, D-8: [factory-sdlc.md](../factory-sdlc.md)).
   each schedule carries a digest of what reconcile built in its action's memo, and only a differing digest (or a drifted
   field) is updated.
 - **Overlap policy `SKIP`:** a schedule never starts a second run while its last one is open.
-- **Catchup window = one day:** a laptop that slept through 02:00 runs when it wakes; a run missed by more than a
-  day is dropped, not replayed.
+- **Catchup window = Temporal's own:** a laptop that slept through 02:00 runs when it wakes, however long it slept;
+  with `SKIP`, the ticks it missed are one run, not a replay.
 - **Jitter 5 minutes,** so flows don't start on the same second.
 - **Time zone:** cron means the engine's time zone (`engine.toml` `time_zone`, default the home machine's);
   Temporal applies daylight-saving changes. (Temporal suggests UTC to avoid surprises; a principal reads "Mondays
@@ -223,7 +223,7 @@ reads the products whose flows listen to production, or whose support is on, and
 per id), so neither the next turn nor a restart sends one twice (`engine/watch.py`). Delivery control runs while a project's
 [deploy] takes requests or such a flow listens.
 
-**CI control** is the schedule `ci/control`, running `CiControl` every minute while some served project declares
+**CI control** is the schedule `ci/control`, running `CiControl` every `poll_seconds` (engine.toml) while some served project declares
 `[ci]` (kept when a project can't be read, deleted when none declares it): for each such project it routes CI by its
 order of targets and re-runs what is stuck ([factory-ci.md](../factory-ci.md)). It starts no agent session, so the
 spend switch doesn't hold it.

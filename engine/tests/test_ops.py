@@ -90,6 +90,44 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
             ListSearchAttributesRequest(namespace=NAMESPACE))
         self.assertLessEqual({k.name for k in attributes.KEYS}, set(listed.custom_attributes))
 
+    async def test_every_engine_schedule_skips_overlap_so_a_machine_that_slept_runs_each_once(self):
+        """A flow's schedule leaves its catchup window to Temporal's own, so a tick missed while the machine slept runs
+        on waking however long it slept; overlap SKIP makes that one run. Unchanged, nothing is set again."""
+        from temporalio.client import ScheduleOverlapPolicy
+
+        report = await ops.reconcile(self.client, self.settings)
+        ids = [s.id async for s in await self.client.list_schedules()]
+        self.assertIn(SID, ids)
+        self.assertIn(schedules.SWEEP_SCHEDULE, ids)
+        for sid in ids:
+            desc = await self.client.get_schedule_handle(sid).describe()
+            self.assertEqual(desc.schedule.policy.overlap, ScheduleOverlapPolicy.SKIP, sid)
+        self.assertTrue(report)
+        self.assertFalse([x for x in await ops.reconcile(self.client, self.settings)
+                          if x.startswith(("created", "updated"))])  # the server's catchup window is no drift
+
+    async def test_a_machine_schedule_ticks_as_its_setting_says_and_follows_a_change(self):
+        await ops.reconcile(self.client, self.settings)
+        sweep = await self.client.get_schedule_handle(schedules.SWEEP_SCHEDULE).describe()
+        self.assertEqual([i.every for i in sweep.schedule.spec.intervals],
+                         [timedelta(seconds=self.settings.heartbeat_timeout_seconds)])  # the net: once per bound
+        sid = "test/every"
+        made = await schedules.ensure_every(self.client, sid, "EventPoll", timedelta(seconds=60), True, "made", "")
+        self.assertEqual(made, f"created {sid} (made)")
+        self.assertEqual(await schedules.ensure_every(self.client, sid, "EventPoll", timedelta(seconds=60), True,
+                                                      "made", ""), "")  # as set: left alone
+        said = await schedules.ensure_every(self.client, sid, "EventPoll", timedelta(seconds=45), True, "made", "")
+        self.assertEqual(said, f"updated {sid} (made)")
+        desc = await self.client.get_schedule_handle(sid).describe()
+        self.assertEqual([i.every for i in desc.schedule.spec.intervals], [timedelta(seconds=45)])
+        from dataclasses import replace
+        ticking = replace(self.settings, poll_seconds=30)  # the one tick where GitHub sends a laptop no event
+        await schedules.ensure_event_poll(self.client, True, ticking)
+        await schedules.ensure_ci_control(self.client, True, ticking)
+        for sid in (schedules.EVENTS_SCHEDULE, schedules.CI_SCHEDULE):
+            desc = await self.client.get_schedule_handle(sid).describe()
+            self.assertEqual([i.every for i in desc.schedule.spec.intervals], [timedelta(seconds=30)], sid)
+
     async def test_a_checkout_that_is_gone_keeps_its_schedules_and_needs_you(self):
         await ops.reconcile(self.client, self.settings)
         moved = self.repo.with_name("moved-away")
@@ -431,6 +469,27 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         self.assertIn(f"{self.settings.desk_url}/ — ", desk)
         self.assertNotIn("token", desk)  # the sign-in link is `factory engine desk`'s alone
         self.assertFalse(install.DESK_TOKEN.exists())  # status never makes the token
+
+
+class CommittedReadTest(unittest.TestCase, Isolated):
+    def test_a_checkouts_merged_read_is_kept_for_its_latest_commit_only(self):
+        """A commit never changes, and only a checkout's latest is read again: one kept read per checkout, however
+        many commits it has merged."""
+        self.isolate(self)
+        repo, _, tmp = make_repo(self, "true")
+        self.addCleanup(tmp.cleanup)
+        first = schedules.read_committed(repo)
+        self.assertIs(schedules.read_committed(repo), first)  # the same commit: read once
+        for n in range(3):
+            (repo / f"note{n}").write_text("x")
+            git("add", ".", cwd=repo)
+            git("commit", "-qm", f"note {n}", cwd=repo)
+            git("push", "-q", "origin", "main", cwd=repo)
+            git("fetch", "-q", cwd=repo)
+            schedules.read_committed(repo)
+        kept = [k for k in schedules._COMMITTED if k == repo.resolve()]
+        self.assertEqual(len(kept), 1)
+        self.assertIsNot(schedules.read_committed(repo), first)
 
 
 class SpendSwitchCliTest(unittest.TestCase, Isolated):

@@ -17,6 +17,11 @@ retention_days = 30       # how long Temporal keeps a closed run's history (the 
                           # a read of it (a flow's trigger figure) can look
 heartbeat_timeout_seconds = 180  # how long a running step's worker may go unheard before Temporal takes it as lost
                           # (factory_runtime/temporal/liveness.py): the one bound on any activity. A step itself takes what it takes.
+                          # Also how often the upkeep pass looks for what was left behind (leftover test servers,
+                          # news and signals that could not be sent)
+poll_seconds = 60         # the one tick where the world sends this machine no event: GitHub's events and CI control,
+                          # and every feed's read of what changed unless [feeds] says otherwise (at least 1)
+feed_reconcile_seconds = 3600  # every feed's full read, unless [feeds] says otherwise (at least 1)
 time_zone = "Asia/Jerusalem"  # the company's zone: flows' cron schedules, "today" on the Desk; default: the system's
 machine = "home-mbp"      # this machine's fleet id (docs/designs/fleet.md); default: from its host name
 listen = "127.0.0.1:8245" # where the Desk and its API listen; loopback by default (only this machine)
@@ -86,6 +91,8 @@ KEYS = {
     "env_build_minutes",
     "retention_days",
     "heartbeat_timeout_seconds",
+    "poll_seconds",
+    "feed_reconcile_seconds",
 }
 FEED_KEYS = {"pull_seconds", "reconcile_seconds"}
 OWN_ACTIONS = {"repos": "add-repo and remove-repo", "unattended": "spend-on and spend-off", "feeds": "feed-set",
@@ -138,6 +145,14 @@ class EngineSettings:
     # the one liveness bound: how long anything waited on may go unheard (a worker, the engine, a browser) before it is
     # taken as gone (sfactory/engine.py Shared, factory_runtime/temporal/liveness.py)
     heartbeat_timeout_seconds: int = install.Shared.heartbeat_timeout_seconds
+    # the one tick where the world sends this machine no event (GitHub to a laptop): GitHub's events and CI control
+    # are read this often, and so is what changed in each feed's source unless its [feeds] entry says otherwise
+    # chosen: with no event to say so, how late a change may be seen against the calls spent is a person's call
+    poll_seconds: int = 60
+    # how often each feed reads everything, catching what a read of changes alone misses (a deleted task); a feed
+    # whose every read is a full one (delivery, support) is not changed by it
+    # chosen: no event says a read of changes missed something: how long a miss may stand is a person's call
+    feed_reconcile_seconds: int = 3600
     time_zone: str = field(default_factory=local_time_zone)  # what flows' cron schedules mean
     machine: str = field(default_factory=install.default_machine)
     listen: str = "127.0.0.1:8245"
@@ -297,7 +312,7 @@ def parse(raw: dict[str, Any], path: Path | str = "engine.toml") -> EngineSettin
         raise ValueError(f"{path}: env_build_minutes is a whole number of minutes, at least 1")
     if "stop_grace" in raw and (type(raw["stop_grace"]) is not int or raw["stop_grace"] < 0):
         raise ValueError(f"{path}: stop_grace is a whole number of seconds, 0 or more")
-    if "heartbeat_timeout_seconds" in raw and (type(raw["heartbeat_timeout_seconds"]) is not int
-                                               or raw["heartbeat_timeout_seconds"] < 1):
-        raise ValueError(f"{path}: heartbeat_timeout_seconds is a whole number of seconds, at least 1")
+    for key in ("heartbeat_timeout_seconds", "poll_seconds", "feed_reconcile_seconds"):
+        if key in raw and (type(raw[key]) is not int or raw[key] < 1):
+            raise ValueError(f"{path}: {key} is a whole number of seconds, at least 1")
     return EngineSettings(**raw)

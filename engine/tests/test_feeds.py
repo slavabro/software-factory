@@ -49,12 +49,11 @@ def sign(secret: bytes, body: bytes) -> dict[str, str]:
 class KindsTest(unittest.TestCase):
     """What every kind keeps, so a new one is held to it without a test of its own."""
 
-    def test_every_kind_is_declared_with_its_words_and_sane_intervals_and_known_providers(self):
+    def test_every_kind_is_declared_with_its_words_and_known_providers_and_no_interval_of_its_own(self):
         self.assertTrue({"tasks", "delivery"} <= set(feeds.kinds()))
         for kind in feeds.kinds().values():
             self.assertTrue(kind.says and kind.name, kind)
-            self.assertGreaterEqual(kind.pull, 10)  # the least the settings accept
-            self.assertGreaterEqual(kind.reconcile, kind.pull, kind.name)  # a full read is the slower one
+            self.assertFalse(hasattr(kind, "pull") or hasattr(kind, "reconcile"), kind.name)  # the engine's, once
             self.assertTrue(set(kind.hooks) <= set(hooks.PROVIDERS), f"{kind.name} names a provider hooks.py lacks")
 
     def test_a_feeds_name_is_its_subject_and_kind_and_a_project_id_may_hold_slashes(self):
@@ -66,9 +65,11 @@ class KindsTest(unittest.TestCase):
             with self.assertRaises(ops.OpError):
                 ops.feed_id(bad)
 
-    def test_intervals_come_from_the_feed_then_its_subject_then_the_kinds_defaults_each_key_on_its_own(self):
+    def test_intervals_come_from_the_feed_then_its_subject_then_the_engines_each_key_on_its_own(self):
         kind = feeds.kinds()["tasks"]
-        self.assertEqual(feeds.intervals(EngineSettings(), kind, "a/b"), (kind.pull, kind.reconcile))
+        engine = EngineSettings(poll_seconds=45, feed_reconcile_seconds=900)  # the one tick, and the full read
+        self.assertEqual(feeds.intervals(engine, kind, "a/b"), (45, 900))
+        self.assertEqual(FeedRef().pull_seconds, EngineSettings.poll_seconds)  # one owner of the default
         subject = EngineSettings(feeds={"a/b": {"pull_seconds": 30, "reconcile_seconds": 90}})
         self.assertEqual(feeds.intervals(subject, kind, "a/b"), (30, 90))  # the subject's, for each of its feeds
         both = EngineSettings(feeds={"a/b": {"pull_seconds": 30, "reconcile_seconds": 90},
@@ -132,7 +133,7 @@ class StaleReadTest(unittest.IsolatedAsyncioTestCase):
             got = ctx.readings.get("deploy.record", ("o/f", "production/eu"), lambda: n["v"]).value
             return FeedResult(ok=True, message=str(got)), []
 
-        kind = feeds.Kind("fake", "a stand-in", 60, 3600, subjects=None, read=read)  # type: ignore[arg-type]
+        kind = feeds.Kind("fake", "a stand-in", subjects=None, read=read)  # type: ignore[arg-type]
         acts = FeedActivities(None, settings, load=lambda: settings)  # type: ignore[arg-type]
         ref = FeedRef(project_id="o/f", kind="fake")
         with mock.patch.dict(feeds.KINDS, {"fake": kind}):

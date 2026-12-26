@@ -33,5 +33,8 @@ class ProcessSettings:
     # sync updates one made with another jitter).
     cron_jitter: timedelta = timedelta(0)
     default_overlap_policy: str = "skip"  # skip | buffer_one | buffer_all | cancel_other | terminate_other | allow_all
-    catchup_window: timedelta = timedelta(hours=1)  # how far back a run missed during downtime is still started
+    # How far back a run missed during downtime is still started, for a schedule that says none of its own
+    # (`catchup_window_seconds`); with a buffering overlap, how many missed runs are replayed.
+    # chosen: how late a missed run is still worth running, and so how big a backlog downtime leaves, is the product's
+    catchup_window: timedelta = timedelta(hours=1)
     runs_limit: int = 10  # recent runs listed per schedule

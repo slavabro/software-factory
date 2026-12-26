@@ -65,6 +65,9 @@ class ScheduleDefinition(BaseModel):
     timezone: str  # discovery fills in ProcessSettings.default_timezone
     paused: bool = Field(default=False)
     overlap_policy: Optional[OverlapPolicyName] = None
+    # How late a run missed during downtime is still started (with buffer_all: how many are replayed); None: the
+    # product's `ProcessSettings.catchup_window`.
+    catchup_window_seconds: Optional[int] = Field(default=None, ge=1)
     execution_timeout_seconds: Optional[int] = None
 
     # For processes
@@ -192,7 +195,8 @@ def build_schedule(
         # restart starts recent misses only.
         policy=SchedulePolicy(
             overlap=_overlap_policy(schedule_def.overlap_policy, settings),
-            catchup_window=settings.catchup_window,
+            catchup_window=(timedelta(seconds=schedule_def.catchup_window_seconds)
+                            if schedule_def.catchup_window_seconds else settings.catchup_window),
         ),
         # Only a create applies this: sync never unpauses an existing schedule (it carries live state over and the
         # signature leaves it out), so an operator's pause survives.
