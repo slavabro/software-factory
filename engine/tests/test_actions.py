@@ -471,8 +471,12 @@ class ConfirmTest(Base):
         self.assertEqual(desk.after("act", {"back": ""}, acted, settings),
                          "/projects?" + "done=act&flow_name=Tidy&what=Tidy")  # a `?`, not a bare `&`
         run = actions.Acted(plan=plan, workflow_id="w", run="r1")  # a run it started: the Desk opens its page
-        self.assertEqual(desk.after("act", {"back": ""}, run, settings),
+        self.assertEqual(desk.after("act", {"back": "", "open": "run"}, run, settings),
                          f"/run?project={PROJECT.replace('/', '%2F')}&process=tidy&id=r1")
+        self.assertEqual(desk.after("act", {"back": "/backlog?project=x", "open": "run"}, run, settings),
+                         f"/run?project={PROJECT.replace('/', '%2F')}&process=tidy&id=r1")
+        self.assertEqual(desk.after("act", {"back": "/projects"}, run, settings),  # no `open`: its notice and way back
+                         "/projects?done=act&flow_name=Tidy&what=Tidy")
         self.assertEqual(api.encode(run)["destination"],  # the API names it too; the CLI prints `run`
                          {"kind": "run", "project": PROJECT, "flow": "tidy", "run": "r1"})
         self.assertIsNone(api.encode(acted)["destination"])
