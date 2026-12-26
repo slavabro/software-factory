@@ -4,55 +4,44 @@
 
 ## Description
 
-Proving #306 inside the real box, five engine tests failed: four Desk tests opened a sqlite file under a real state
-folder the box cannot write ("unable to open database file"), one Temporal test server did not answer in time. The
-digest that tells an agent "this was the box, not your change" matches only "operation not permitted", so it missed the
-sqlite wording. This change adds that wording to the box signatures with a negative test, and makes the leaking tests
-take their state from the tests' own temp folder, with a guard so the next leak fails by name.
+The ask reports 4 Desk tests and 1 Temporal test failing in an agent's box because they use the user's real state folder, and a box refusal ("unable to open database file") the run's digest misses. An earlier run checked it in the box (PR #720): the leak does not reproduce (`~/.local/state/software-factory` is the folder's old name; every engine test already takes its state from the temp folder of `tests/isolation.py`; flow tests pass 150 of 150), and the one test that fails there is the Desk deploy-lock test, which reads the process table the box hides. This change skips that test inside a run, as two tests already do for the same cause, and adds sqlite's `unable to open database file` to the box signatures, with a test.
 
 ## Files to Create/Modify
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `plugins/factory/sfactory/agentresult.py` | Modify | `BOX_SIGNATURES["claude-stream"]` also matches sqlite's "unable to open database file" |
-| 2 | `tests/test_agentresult.py` | Modify | A failed shell result with that wording is a box refusal; the same words in a passing command or the agent's own text are not |
-| 3 | `engine/tests/test_isolation.py` | Modify | A guard: the state, run log, tasks and every store path a Desk test resolves lie under the tests' own state, never under `~/.local/state` |
-| 4 | `engine/tests/test_desk.py` | Modify | The four Desk tests the box run named take their state from `Isolated`/`STATE`, as their neighbours do (the exact lines are found by step 1 of the checklist) |
-| 5 | `engine/tests/test_flow_hold.py` | Modify | Only if the Temporal start in the box is a state leak, not slowness: its server's files go where the tests' state says |
+| 1 | `plugins/factory/sfactory/agentresult.py` | Modify | `BOX_SIGNATURES["claude-stream"]` also matches sqlite's `unable to open database file` |
+| 2 | `tests/test_agentresult.py` | Modify | A failed shell result with that text is a box refusal; the same text in a passing command or the agent's own words is not |
+| 3 | `engine/tests/__init__.py` | Modify | Export `IN_A_RUN` beside `STATE` |
+| 4 | `engine/tests/test_desk.py` | Modify | Skip `test_a_second_deploy_is_refused_while_one_runs` inside a run |
 
 ## Technical Design
 
-**Root cause (to confirm in the box).** Today `engine/tests/__init__.py` already points `FACTORY_ENGINE_STATE`,
-engine.toml, the builds and the run log at a temp folder (`tests/isolation.py`), and `grep` finds no `software-factory`
-path in the code (the name predates the rename to `solo`). An outside-the-box run of `tests.test_desk`, `test_flow_desk`
-and `test_flows_desk` here passes, so the leak is not visible without the box: it is a path some test builds from `~`
-or from a default instead of from the settings. The build therefore starts by reproducing it where it happens.
-
-**Probe, not guess (no-magic-values).** Run the five failing tests by name inside the box and read the traceback: its
-last frame names the store that was opened and the code that chose its path. The fix follows that path:
-
-- if a store's default is `~/.local/state/...` read at import (the pattern in `plugins/factory/sfactory/runlog.py:86`,
-  `tasks/store.py:47`), the test sets the same variable the package sets, before the import, or patches the one owner;
-- if the path comes from a `Settings()` built without the temp state, the test builds it with `STATE`.
-
-The test never writes a path of its own: it uses the one `STATE` the package exports.
-
-**The Temporal test.** `servers.time_skipping_env` already waits `START_WAIT`, the runtime's liveness bound
-(`runtime/factory_runtime/testing/servers.py:53`), not the SDK's 5 s. A 5 s answer in the box therefore is not a timeout
-setting: the probe says whether the server's download folder (`binaries.directory()`, `~/.cache`) or its records folder
-(`~/.local/state/factory-runtime/test-servers`) is the unreadable one. If it is the box's allow list, that is the box's
-setting, not a test fix: record it in the report and leave the test as it is.
-
-**The guard (class fix).** One test in `test_isolation.py` runs a Desk request for the flow page in an interpreter with
-`HOME` pointed at an empty, read-only folder, and fails with the path it tried. A test that reaches the user's state
-again fails here, by name, outside the box too.
-
-**Box signature.**
+Root cause, one line each:
+- The state leak: not present. The one owner of "tests never see the user's state" is `tests/isolation.py` (held by `IsolationTest`); nothing is added there.
+- The deploy-lock test: it asks `host.process_table()` whether a deploy it started is alive, and the box hides other processes. The class is "a test that needs the machine's processes"; its one owner of "launched inside a run" is `isolation.IN_A_RUN`, which `tests/test_engine_install.py:405` and `tests/test_hostos.py:327` already use for the same cause.
+- The digest: it matches only the OS's own words, so sqlite's text, which is what a box refusal of a state file looks like, is missed.
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| Where the new wording goes | A second pattern in the existing `claude-stream` row | The row is the one owner of what a refusal looks like; sqlite's text is how this client's shell tool reports it |
-| What is matched | Only a failed shell tool result, as today | The same words in a passing command or the agent's words stay unmatched (negative test) |
+| Process-reading test | `skipIf(IN_A_RUN, reason)` | The precedent; the flow's gate step runs it outside the box and CI runs it |
+| Signature | A second pattern in the existing `claude-stream` row | The row owns what a refusal looks like; scope stays "a failed shell tool result", so the same words in a passing command or the agent's text stay unmatched |
+| Four Desk tests, Temporal test | No change | They do not reproduce (the earlier run: `test_flow_hold`, `test_flow_desk`, `test_flows_desk` 150 of 150); the 5 s Temporal start did not recur |
+
+```python
+# engine/tests/__init__.py  (the import line and the last line become)
+from isolation import IN_A_RUN, STATE  # noqa: E402
+
+__all__ = ["IN_A_RUN", "STATE"]
+```
+
+```python
+# engine/tests/test_desk.py  (the import at line 51 becomes; the decorator goes above the test at line 878)
+from tests import IN_A_RUN, STATE, test_support as support_tests
+
+    @unittest.skipIf(IN_A_RUN, "a flow step's box hides the process table: this test asks whether a deploy it started runs")
+    def test_a_second_deploy_is_refused_while_one_runs(self):
+```
 
 ```python
 # plugins/factory/sfactory/agentresult.py
@@ -63,71 +52,65 @@ BOX_SIGNATURES: dict[str, tuple[re.Pattern[str], ...]] = {
 ```
 
 ```python
-# tests/test_agentresult.py (inside the class holding test_the_same_words_where_they_are_not_a_box_refusal_are_not_one)
+# tests/test_agentresult.py  (in ClaudeStreamTest, after test_the_same_words_where_they_are_not_a_box_refusal_are_not_one)
     def test_sqlites_refusal_in_a_failed_command_is_a_box_refusal_and_elsewhere_is_not(self):
         said = "sqlite3.OperationalError: unable to open database file"
         got = self.read(shell("1", "python -m unittest tests.test_desk"), answer("1", said, True))
         self.assertEqual(len(got.boxed), 1)
-        for lines in ([shell("1", "echo hi"), answer("1", said, False)],
-                      [event("assistant", {"type": "text", "text": said})]):
+        for lines in ([shell("1", "echo hi"), answer("1", said, False)],  # a passing command printed it
+                      [event("assistant", {"type": "text", "text": said})]):  # the agent's own words
             with self.subTest(lines=lines[0][:60]):
                 self.assertEqual(self.read(*lines).boxed, ())
 ```
 
-The guard's body and the one-line fixes of rows 4 and 5 depend on the probe's finding; the build writes them as the
-probe shows, as the smallest change that takes the path from `STATE` (no new setting, no new file).
-
 ## Principles
 
-- principles.reuse: reuses `STATE` from `tests/isolation.py`, `Isolated` in `test_desk.py`, and the existing `BOX_SIGNATURES` row; no new mechanism.
-- principles.a-flow: no behaviour a person changes; tests and a pattern list only.
-- principles.generic: the signature is per client format (the row's key); isolation names no project.
-- principles.root-cause: the root cause is a path chosen from `~` instead of the settings; the guard fails any later test that does the same, so the class is covered.
-- principles.simple: three small edits plus the ones the probe proves; no helper, no setting.
-- principles.prior-art: sqlite's own error text and the existing signature row are the sources; a fake HOME is the standard test-isolation idiom (pytest's `tmp_path`/`monkeypatch.setenv("HOME")`).
-- principles.scales: a second client adds its own row in `BOX_SIGNATURES`; nothing here is a list of tests.
-- principles.a-setting: none; the wait stays the runtime's `START_WAIT`.
-- principles.one-owner: `BOX_SIGNATURES` owns the refusal wording; `tests/isolation.py` owns the test state.
+- principles.reuse: reuses `isolation.IN_A_RUN` and the existing `BOX_SIGNATURES` row; a new isolation mechanism was weighed and none is needed, isolation exists.
+- principles.a-flow: no behaviour a person changes; tests and a pattern list.
+- principles.generic: names no project; the pattern sits in the per-client-format row.
+- principles.root-cause: the leak is already closed by the one isolation module; the skip follows the class "needs the host's processes"; the digest gap is the pattern list.
+- principles.simple: four small edits, each traced to a failing case.
+- principles.prior-art: follows the `ps` skips in `tests/test_engine_install.py:405` and `tests/test_hostos.py:327`; the pattern is sqlite's own error text.
+- principles.scales: a second client adds its own row and test; no list of tests.
+- principles.a-setting: no tunable value.
+- principles.one-owner: `tests/isolation.py` owns isolation and `IN_A_RUN`; `BOX_SIGNATURES` owns box wording.
 - principles.one-pattern: no page.
 - principles.decision-first: no page or report.
-- principles.no-magic-values: the failing path is read from the traceback by a probe; no timeout is changed or added, no sleep in a test.
-- principles.code-over-agent: classifying a refusal is a regex in code, not an agent's reading.
+- principles.no-magic-values: no wait, timeout or count; no test sleeps.
+- principles.code-over-agent: classifying a refusal is a regex in code.
 
 ## Constraints & Verification
 
-- Do not widen the signature to unscoped text: only a failed shell tool result is matched.
-- No test writes under `~`; no test sleeps; no new setting; no timeout raised to hide a box limit.
-- A path a test needs outside `STATE` (the Temporal binaries, the server records) stays per user by design (`servers.py`): only a path under the user's `solo` state is a leak.
-- If the probe shows the one Temporal failure is the box's allow list, change no test and say so in the report.
+- Match only a failed shell tool result, as today: never the agent's words or a passing command's output.
+- No test changes `HOME`, `XDG_STATE_HOME` or any path outside `STATE`; no test sleeps; no exception list of tests: the skip is by the one cause and a reason.
+- Keep the Files table to the four rows; do not rework the four Desk tests or the Temporal test.
 
 ## Testing Approach
 
 | # | Test | File | Kind or tier | Description |
 |---|------|------|------|-------------|
-| 1 | `test_sqlites_refusal_in_a_failed_command_is_a_box_refusal_and_elsewhere_is_not` | `tests/test_agentresult.py` | unit | Positive in a failed shell result, negative in a passing command and in the agent's text |
-| 2 | a guard on the flow page with `HOME` unreadable | `engine/tests/test_isolation.py` | unit | Fails, naming the path, when a Desk read resolves a store outside `STATE` |
-| 3 | the four Desk tests and the Temporal test | `engine/tests/test_desk.py`, `engine/tests/test_flow_hold.py` | existing | Pass inside the box (the build runs them there) |
+| 1 | `test_sqlites_refusal_in_a_failed_command_is_a_box_refusal_and_elsewhere_is_not` | `tests/test_agentresult.py` | unit | Positive in a failed shell result; negative in a passing command and in the agent's text |
+| 2 | `test_a_second_deploy_is_refused_while_one_runs` | `engine/tests/test_desk.py` | engine | Skips in a run, passes outside |
+| 3 | existing `IsolationTest` | `engine/tests/test_isolation.py` | engine | Still passes with the widened `__all__` |
 
-Reuse `shell`, `answer`, `event` of `test_agentresult.py` and `STATE` from `engine/tests`.
+Fixtures reused: `shell`, `answer`, `event` of `tests/test_agentresult.py`.
 
 ## Implementation Checklist
 
-1. Run the five named tests inside the box and record each traceback's last path and the code that chose it (in the report, not a file).
-2. Modify `plugins/factory/sfactory/agentresult.py`: add the second pattern.
-3. Modify `tests/test_agentresult.py`: add the test above.
-4. Modify `engine/tests/test_desk.py`: take the four tests' state from `STATE`/`Isolated`, as step 1 shows.
-5. Modify `engine/tests/test_flow_hold.py` only if step 1 shows a state leak there.
-6. Modify `engine/tests/test_isolation.py`: add the guard.
-7. Run the tests named in Testing Approach and fix what they report.
+1. Modify `plugins/factory/sfactory/agentresult.py`: add the second pattern to the `claude-stream` row.
+2. Modify `tests/test_agentresult.py`: add the test above.
+3. Modify `engine/tests/__init__.py`: export `IN_A_RUN`.
+4. Modify `engine/tests/test_desk.py`: import `IN_A_RUN` and skip the deploy-lock test inside a run.
+5. Run the tests named in Testing Approach (`python3 -m unittest tests.test_agentresult`; `cd engine && python -m unittest tests.test_isolation tests.test_desk`) and fix what they report.
 
 ## Acceptance Criteria
 
-- [ ] `BOX_SIGNATURES["claude-stream"]` in `plugins/factory/sfactory/agentresult.py` matches "unable to open database file", proved by test 1 including its negative cases.
-- [ ] `engine/tests/test_desk.py`'s four tests resolve every store under `STATE`; verifiable by test 2 and by running them in the box.
-- [ ] `engine/tests/test_isolation.py` fails when a Desk read resolves a store under the user's real state.
-- [ ] The Temporal test passes in the box, or the report names the box setting that blocks it.
+- [ ] `BOX_SIGNATURES["claude-stream"]` in `plugins/factory/sfactory/agentresult.py` matches `unable to open database file` in a failed shell result and nowhere else (test 1).
+- [ ] `test_a_second_deploy_is_refused_while_one_runs` in `engine/tests/test_desk.py` skips inside a run and still runs outside (reading the code).
+- [ ] `engine/tests/__init__.py` exports `IN_A_RUN`, and `IsolationTest` passes (test 3).
 
 ## Open Questions
 
-- [ ] The ask names `~/.local/state/software-factory`, a folder the code no longer names, and the five tests pass here outside the box. Recommended: the build reproduces in the box first (checklist 1) and fixes the path it finds, because a guess would patch the wrong store.
-- [ ] Is the Temporal 5 s failure a test problem? Recommended: no change unless the probe shows a state path; a slow start is the box's allow list (`~/.cache`, `~/.local/state/factory-runtime`), not a test to loosen.
+- [x] The four Desk tests and the Temporal timeout: the person said to start from PR #720's verified finding. Decision: no change to them; they did not reproduce. A Temporal start that recurs slow in the box is a separate task.
+- [ ] The earlier review dropped the sqlite signature because the text carries no path or errno, so it also appears when a folder was never made (a real bug). The person's feedback asks for it. Recommended: add it as asked, scoped to a failed shell result, because the digest only names the command once as a note and the gate step outside the box stays the authority.
+- [ ] PR #720 is closed as superseded by this run's PR (a human or the flow does it, not this design).
