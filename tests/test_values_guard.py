@@ -54,7 +54,8 @@ ALLOWLIST = Path(__file__).with_name("values_allowlist")  # one file per area
 CLOSED = {"caps-and-views": "Caps, sizes and what a view shows", "test-support": "Test support and sample data",
           "slow-and-usual": "Slow and usual", "schedules": "Flow schedules",
           "engine-waits": "Engine waits that stand for a signal, a build or a write",
-          "crash-and-stop": "Crash and stop bounds", "outside-calls": "Calls to outside systems"}
+          "crash-and-stop": "Crash and stop bounds", "outside-calls": "Calls to outside systems",
+          "delivery-policies": "Delivery policies and retention"}
 # Code whose numbers decide nothing the system does, each with why: not scanned
 ILLUSTRATION = {
     "engine/engine/desk/samples.py": "the sample data a page is opened with to look at it (desk/preview.py) or test it: "

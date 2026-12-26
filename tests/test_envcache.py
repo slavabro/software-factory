@@ -1,10 +1,10 @@
 """Dependencies built once per change of their inputs and linked into every run (sfactory/envcache.py)."""
 
+import fcntl
 import os
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -175,23 +175,36 @@ class EnvCacheTest(unittest.TestCase):
         self.assertTrue(self.ensure(tree)[0])
         self.assertTrue((tree / ".venv").is_symlink())
 
-    def test_old_unused_keys_are_removed_the_newest_kept(self):
-        for index, requirements in enumerate(["a==1\n", "a==2\n", "a==3\n", "a==4\n", "a==5\n"]):
-            self.ensure(self.worktree(f"w{index}", requirements))
-        store = self.store / "python"
-        markers = sorted(store.glob(f"*/{envcache.READY}"), key=lambda p: p.stat().st_mtime)
-        for age, marker in enumerate(markers):
-            old = time.time() - (30 - age) * 86400
-            os.utime(marker, (old, old))
-        gone = envcache.prune(store)
-        self.assertEqual(len(gone), 2)
-        self.assertEqual(len(list(store.glob(f"*/{envcache.READY}"))), 3)
-        self.assertEqual(envcache.prune(store), [])
+    def repo_with_worktree(self) -> tuple[Path, Path]:
+        main = self.worktree("main")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "add", "."], cwd=main, check=True)
+        subprocess.run([*git, "commit", "-qm", "x"], cwd=main, check=True)
+        other = self.base / "other"
+        subprocess.run(["git", "worktree", "add", "-q", str(other)], cwd=main, check=True, capture_output=True)
+        (other / "requirements.txt").write_text("a==2\n")
+        return main, other
 
-    def test_recently_used_keys_are_never_removed(self):
-        for index in range(5):
-            self.ensure(self.worktree(f"w{index}", f"a=={index}\n"))
-        self.assertEqual(envcache.prune(self.store / "python"), [])
+    def test_a_key_no_worktree_of_the_repo_links_is_removed_by_state(self):
+        main, other = self.repo_with_worktree()
+        self.ensure(main)
+        self.ensure(other)
+        store = self.store / "python"
+        self.assertEqual(len(list(store.glob(f"*/{envcache.READY}"))), 2)  # both linked: both kept, however old
+        subprocess.run(["git", "worktree", "remove", "--force", str(other)], cwd=main, check=True)
+        self.ensure(main)
+        self.assertEqual([m.parent.name for m in store.glob(f"*/{envcache.READY}")],
+                         [envcache.key(self.env, main)])  # the run that linked the other is gone: so is its key
+
+    def test_a_key_a_run_holds_is_never_removed_and_nothing_goes_when_the_worktrees_cant_be_read(self):
+        main, _ = self.repo_with_worktree()
+        self.ensure(main)
+        store, key = self.store / "python", envcache.key(self.env, main)
+        with open(store / f".{key}.lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_SH)  # a run between its build and its link
+            self.assertEqual(envcache.prune(store, set()), [])
+        self.assertEqual(envcache.prune(store, None), [])  # git couldn't say what is linked: nothing is unwanted
+        self.assertEqual(envcache.prune(store, set()), [key])
 
 
 class EnvConfigTest(unittest.TestCase):

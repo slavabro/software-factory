@@ -20,9 +20,6 @@ OPERATE, TRIAGE, DIAGNOSE, QUESTION, MERGE = "operate", "triage", "diagnose", "a
 # source: the case log's stored codes: every attempt it holds says its level by these
 CRASH, L1, L2, L3 = 0, 1, 2, 3  # an attempt's level: support's own run died, an operation, a diagnosis, a person
 STARTED, DONE, FAILED = "started", "done", "failed"  # an attempt's result
-WAKE_LEASE = dt.timedelta(minutes=15)  # a started support run claims its case within this, or it is woken again
-WATCH_LIMIT = dt.timedelta(days=8)  # the longest a mend is watched for an end (a weekly schedule fits)
-ASK_AGAIN = dt.timedelta(hours=24)  # a question whose run ended with no answer is asked again after this
 
 
 @dataclass(frozen=True)
@@ -45,7 +42,7 @@ class Case:
     watch: str = ""  # what a verify wait watches (`Outcome.watch`); "" once that ended
     awaits: str = ""  # the same for a person
     recurs: str = ""  # its kind's (`Kind.recurs`)
-    woken: str = ""
+    woken: str = ""  # when a support run was started for it; "" once one claimed it (it waits for that run, by its status)
     wakes: int = 0
     task: str = ""  # the ticket filed for it
     note: str = ""  # the person's words
@@ -105,6 +102,8 @@ def take(open_case: Case | None, last_closed: Case | None, cleared: str, signal:
                          count=open_case.count + 1, updated=at)
         if joined.state == WAITING and joined.waiting_on == VERIFY and signal.at >= joined.since:  # it did not hold
             joined = requeued(joined, now)
+        elif joined.state == WAITING and joined.stopped and signal.at >= joined.since:  # it happened again: tried again
+            joined = requeued(joined, now)
         return joined, "joined"
     if last_closed is not None and at < stamp(
             dt.datetime.fromisoformat(last_closed.closed) + dt.timedelta(hours=policy.reopen_hours)):
@@ -144,22 +143,31 @@ def released(case: Case, run: str, now: dt.datetime, offer: str = "") -> Case | 
 
 def waits(case: Case, run: str, on: str, now: dt.datetime, policy: Policy, watch: str = "", awaits: str = "",
           task: str = "") -> Case | None:
-    """The case its run leaves waiting: for a person, for its ticket, or to see a mend hold."""
+    """The case its run leaves waiting: for a person, for its ticket, or to see a mend hold: until what it watches ends
+    (`watch`; by its state, no limit of time), else for the policy's `verify_minutes`."""
     if case.state == WAITING and case.run == run:
         return case
     if held(case, run) is None:
         return None
-    until = stamp(now + (WATCH_LIMIT if watch else dt.timedelta(minutes=policy.verify_minutes))) if on == VERIFY else ""
+    until = stamp(now + dt.timedelta(minutes=policy.verify_minutes)) if on == VERIFY and not watch else ""
     return replace(case, state=WAITING, waiting_on=on, since=stamp(now), until=until, watch=watch, awaits=awaits,
                    doing="", task=task or case.task, updated=stamp(now))
 
 
-def leased(case: Case, now: dt.datetime) -> bool:
-    return bool(case.woken) and now - dt.datetime.fromisoformat(case.woken) < WAKE_LEASE
+def wake_key(case: Case) -> str:
+    """What names the support run started for the case's latest wake: the same key starts nothing twice."""
+    opened = "".join(ch for ch in case.opened if ch.isdigit())
+    return f"support-{case.id}-{opened}-{case.wakes}"
 
 
-def woken(case: Case, now: dt.datetime) -> Case | None:
-    if case.state != DUE or leased(case, now):
+def leased(case: Case, starting: Collection[int]) -> bool:
+    """A run was started for it and has not claimed it, and that run still goes on (`starting`: the composition's
+    read of its status; not known counts as going on): it is not woken again meanwhile. By state: no time."""
+    return bool(case.woken) and case.id in starting
+
+
+def woken(case: Case, now: dt.datetime, starting: Collection[int] = ()) -> Case | None:
+    if case.state != DUE or leased(case, starting):
         return None
     return replace(case, woken=stamp(now), wakes=case.wakes + 1)
 
@@ -173,7 +181,7 @@ def answered(case: Case, run: str, note: str, approved: bool, now: dt.datetime) 
 
 
 def stopped(case: Case, why: str, now: dt.datetime) -> Case | None:
-    """Support cannot go on by itself and no question is open: it is tried again after `ASK_AGAIN`."""
+    """Support cannot go on by itself and no question is open: a person's, until they close it or it happens again."""
     if case.state not in (DUE, HANDLING):
         return None
     return replace(case, state=WAITING, waiting_on=PERSON, stopped=why, since=stamp(now), updated=stamp(now))
@@ -246,27 +254,20 @@ def expired(case: Case, ended: bool, ticket: str, now: dt.datetime, policy: Poli
     wait, the run that asked); `ticket`: its ticket's status."""
     if case.state != WAITING:
         return None
-    if case.waiting_on == PERSON:
-        over = now - dt.datetime.fromisoformat(case.since) >= ASK_AGAIN
-        return requeued(case, now) if over and (ended or case.stopped) else None
+    if case.waiting_on == PERSON:  # open until answered or dismissed; a question whose run ended with none is gone
+        return requeued(case, now) if ended and not case.stopped else None
     if case.waiting_on == FIX:
         if ticket == "dropped":  # the person's answer: not worth fixing
             return closed_as(case, DISMISSED, now)
         if ticket != "done":
             return None
-        wait = WATCH_LIMIT if case.recurs else dt.timedelta(minutes=policy.verify_minutes)
+        until = "" if case.recurs else stamp(now + dt.timedelta(minutes=policy.verify_minutes))
         return replace(case, waiting_on=VERIFY, since=stamp(now), watch=NEXT if case.recurs else "",
-                       awaits=case.recurs, until=stamp(now + wait), updated=stamp(now))
-    if case.watch and ended:  # its clear is on the way: the grace
+                       awaits=case.recurs, until=until, updated=stamp(now))
+    if case.watch:  # until what it watches ends (the cause's next run, a run, a pipeline); then the grace for its clear
         return replace(case, watch="", until=stamp(now + dt.timedelta(minutes=policy.verify_minutes)),
-                       updated=stamp(now))
+                       updated=stamp(now)) if ended else None
     return requeued(case, now) if stamp(now) >= case.until else None
-
-
-def question_is_old(case: Case, now: dt.datetime) -> bool:
-    """Its question has been open longer than `ASK_AGAIN`: the composition ends it with no answer."""
-    return (case.state == WAITING and case.waiting_on == PERSON
-            and now - dt.datetime.fromisoformat(case.since) >= ASK_AGAIN)
 
 
 def handled(case: Case, attempts: Sequence[Attempt]) -> str:
@@ -284,7 +285,6 @@ def state_words(case: Case, asking: bool, spend: bool, busy: bool, when: Callabl
     """The case's state for a person, the same on every face. `asking`: its question is open; `busy`: an open run owns
     its work; `running`: the case's own support run is still open (between its answer, or its escalation, and the next
     step); `when`: the face's time."""
-    again = when(stamp(dt.datetime.fromisoformat(case.since) + ASK_AGAIN)) if case.since else ""
     if case.state == CLOSED:
         return f"closed: {case.closed_why}"
     if case.state == HANDLING:
@@ -298,15 +298,15 @@ def state_words(case: Case, asking: bool, spend: bool, busy: bool, when: Callabl
             return "waits for you"
         if running:
             return "being handled"
-        return f"stopped: {case.stopped}; tried again after {again}" if case.stopped \
-            else f"your answer did not come; asked again after {again}"
+        return f"stopped: {case.stopped}; tried again when it happens again" if case.stopped \
+            else "its question ended with no answer; asked again"
     return f"waits for {case.awaits}" if case.watch else f"checking it holds until {when(case.until)}"
 
 
-def wakeable(cases: Sequence[Case], busy: Collection[int], now: dt.datetime, policy: Policy) -> list[Case]:
-    """The due cases to wake now, oldest first, within `max_handling` (a woken case counts until its lease ends). A case
-    whose work an open run owns is left to that run, and wakes when the run ends."""
+def wakeable(cases: Sequence[Case], busy: Collection[int], starting: Collection[int], policy: Policy) -> list[Case]:
+    """The due cases to wake now, oldest first, within `max_handling` (a woken case counts while the run started for it
+    goes on, `starting`). A case whose work an open run owns is left to that run, and wakes when the run ends."""
     due = [c for c in cases if c.state == DUE]
-    taken = sum(leased(c, now) for c in due) + sum(c.state == HANDLING for c in cases)
-    waiting = sorted((c for c in due if not leased(c, now) and c.id not in busy), key=lambda c: (c.updated, c.id))
+    taken = sum(leased(c, starting) for c in due) + sum(c.state == HANDLING for c in cases)
+    waiting = sorted((c for c in due if not leased(c, starting) and c.id not in busy), key=lambda c: (c.updated, c.id))
     return waiting[:max(0, policy.max_handling - taken)]

@@ -343,6 +343,15 @@ class RunTests(Base):
         self.assertEqual(([(s.step, s.result, s.cause) for s in done.steps], done.result),
                          ([("design", "failed", runlog.CONTRACT)], "failed"))
 
+    def test_a_kept_tree_goes_by_state_held_newest_or_pinned_never_by_a_count(self):
+        def tree(users: int = 0):
+            return flow._Tree(folder=mock.Mock(), project="p", users=users)
+        trees = {("/a", "c1"): tree(), ("/a", "c2"): tree(users=1), ("/a", "c3"): tree(), ("/a", "c4"): tree(),
+                 ("/b", "d1"): tree(), ("/b", "d2"): tree()}
+        self.assertEqual(flow._unwanted(trees, {"/a": {"c3"}}), [("/a", "c1"), ("/b", "d1")])  # c2 held, c3 pinned
+        many = {("/a", f"c{n}"): tree() for n in range(50)}
+        self.assertEqual(len(flow._unwanted(many, {"/a": {f"c{n}" for n in range(49)}})), 0)  # every one pinned stays
+
     def test_a_blocking_action_that_fails_fails_the_step_and_ends_the_run(self):
         strict = json.loads(json.dumps(FEATURE))
         strict["steps"][0]["before"] = [{"name": "gate", "run": "echo no >&2; exit 3"}]

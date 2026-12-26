@@ -51,7 +51,7 @@ class TestAwake(unittest.IsolatedAsyncioTestCase):
         state = tempfile.TemporaryDirectory()
         self.addCleanup(state.cleanup)
         self.addCleanup(isolation.SLEPT.clear)
-        self.record = sleeps.Record(state.name)
+        self.record = sleeps.Record(state.name, 30)
         self.awake = self.holder()
 
     def holder(self) -> awake.Awake:

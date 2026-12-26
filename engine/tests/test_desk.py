@@ -389,8 +389,8 @@ class CasesTest(unittest.TestCase):
         for case, line, said in (
                 ({"state": model.HANDLING}, {}, "being handled"), ({}, {}, "next in line"),
                 ({}, {"busy": True}, "waits: an open run is on it"), ({}, {"spend": False}, "waits: the spend switch is off"),
-                # a question asked at 13:31 and left: the same time the next day; a 30-minute check begun at 13:31: 14:01
-                ({**waiting, "waiting_on": model.PERSON}, {}, "your answer did not come; asked again after Thu 19 Nov 13:31"),
+                # a question whose run ended with no answer; a 30-minute check begun at 13:31: 14:01
+                ({**waiting, "waiting_on": model.PERSON}, {}, "its question ended with no answer; asked again"),
                 # answered, or escalated, and its run not yet at the next step: it is not a question left unanswered
                 ({**waiting, "waiting_on": model.PERSON}, {"running": True}, "being handled"),
                 ({**waiting, "waiting_on": model.VERIFY, "until": stamp(datetime.fromisoformat(since) + timedelta(minutes=30))},

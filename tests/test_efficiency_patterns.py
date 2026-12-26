@@ -39,7 +39,7 @@ class Patterns(unittest.TestCase):
             found("permission-prompts", "Direct", "s5", 0.0, count=12, seconds=600),
             found("big-read", "Engineering", "s4", 0.5),
             found("big-read", "Engineering", "s6", 0.5),
-        ]), max_tasks=3, show=self.show)
+        ]), show=self.show)
         top = made["patterns"]
         self.assertEqual([(p["department"], p["detector"]) for p in top],
                          [("Direct", "permission-prompts"), ("Engineering", "repeat-read"), ("Release", "polling")])
@@ -50,7 +50,7 @@ class Patterns(unittest.TestCase):
         first = second  # the worst session of a pattern is the one that lost the most time
         self.assertEqual(first["worst"], {"session": "s1", "timeline": "timeline of s1"})
         self.assertIn("read once", first["fix"])
-        self.assertEqual(made["left"], 1)  # big-read: no time measured; beyond max_tasks, said for the next run
+        self.assertEqual(made["left"], 1)  # big-read: no time measured, so shown and not filed; every timed one is
         later = made["later"]  # folded, not cut: each one kept on a line, without the worst session's timeline
         self.assertEqual([(p["department"], p["detector"], p["sessions"]) for p in later],
                          [("Engineering", "big-read", ["s4", "s6"])])
@@ -58,11 +58,11 @@ class Patterns(unittest.TestCase):
         self.assertEqual(made["outcome"], "found")
 
     def test_a_scan_error_is_a_finding_of_its_own(self):
-        made = efficiency.patterns(report([], errors=["runtime_usage: exit 1"]), max_tasks=5, show=self.show)
+        made = efficiency.patterns(report([], errors=["runtime_usage: exit 1"]), show=self.show)
         self.assertEqual([(p["detector"], p["items"]) for p in made["patterns"]], [("scan-error", ["runtime_usage: exit 1"])])
 
     def test_nothing_found_ends_the_run_without_an_agent(self):
-        self.assertEqual(efficiency.patterns(report([]), max_tasks=5, show=self.show)["outcome"], "nothing")
+        self.assertEqual(efficiency.patterns(report([]), show=self.show)["outcome"], "nothing")
 
     def test_every_detector_has_its_typical_fix(self):
         self.assertEqual(set(efficiency.FIXES),
@@ -71,12 +71,12 @@ class Patterns(unittest.TestCase):
     def test_the_step_writes_the_patterns_for_the_review(self):
         out = Path(self.enterContext(tempfile.TemporaryDirectory()))
         made = efficiency.patterns(report([found("polling", "Release", "s3", 4.0, seconds=300),
-                                           found("big-read", "Engineering", "s4", 0.5)]), max_tasks=1, show=self.show)
+                                           found("big-read", "Engineering", "s4", 0.5)]), show=self.show)
         summary = efficiency.write_patterns(made, out)
         self.assertEqual(json.loads((out / "patterns.json").read_text())["patterns"][0]["detector"], "polling")
         text = (out / "patterns.md").read_text()
         for said in ("# Efficiency patterns", "since 2026-12-18", "Release", "polling", "timeline of s3",
-                     "Time at stake: 5 min (wait)", "$4.00", "Left for the next run", "Engineering: big-read"):
+                     "Time at stake: 5 min (wait)", "$4.00", "No time measured: shown, not filed", "Engineering: big-read"):
             self.assertIn(said, text)
         self.assertIn("1 pattern", summary)
 

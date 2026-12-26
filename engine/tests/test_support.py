@@ -1205,7 +1205,7 @@ class Sweeps(Department):
         self.assertEqual(line.state(service.when), "being handled")  # answered, its next step not yet open
         runlog.finish(run.id, "ok")
         [line] = service.board(self.settings, self.repo, frozenset()).lines or ()
-        self.assertTrue(line.state(service.when).startswith("your answer did not come"), line.state(service.when))
+        self.assertEqual(line.state(service.when), "its question ended with no answer; asked again")
 
     async def test_a_board_that_cannot_be_read_says_its_cases_are_not_known(self) -> None:
         self.took("support.reported", key="bill", title="The bill bounced")
@@ -1254,21 +1254,21 @@ class Sweeps(Department):
         self.assertEqual((await self.facts()).ended,
                          {(1, f"run/{run.id}"), (2, "pipeline/5"), (3, model.NEXT), (4, model.NEXT)})
 
-    async def test_a_question_a_day_old_ends_and_is_asked_again_also_with_support_off(self) -> None:
-        day = dt.timedelta(hours=25)
+    async def test_a_question_stays_open_however_long_and_ends_once_its_case_closed_also_with_support_off(self) -> None:
         async with self.worker:
             await self.current()
             run = await self.asked()
-            self.assertEqual(await self.sweep(), [])
             self.merge({".factory.toml": (self.repo / ".factory.toml").read_text().replace("enabled = true", "")})
-            self.assertEqual(await self.sweep(day), ["case 1: its question ended with no answer"])
+            self.assertEqual(await self.sweep(dt.timedelta(days=365)), [])  # no time ends it
+            self.assertIsNone(runlog.get(run.id).ended)
+            self.support.close(1, "not needed", service.now())
+            self.assertEqual(await self.sweep(), ["case 1: its question ended with no answer"])
             await self.until(lambda: (r := runlog.get(run.id)) and r.ended, "the question to end")
-            self.assertEqual((self.case().state, self.case().waiting_on), (model.WAITING, model.PERSON))
-            self.merge({".factory.toml": (self.repo / ".factory.toml").read_text().replace(
-                "[support]", "[support]\nenabled = true")})
-            await self.sweep(day)
-            again = await self.support_run(after=run)
-        self.assertEqual((again.data["step"], len(self.called(self.notifier))), (model.QUESTION, 2))
+
+    async def test_a_wake_whose_run_never_started_or_ended_frees_its_place_by_temporal_status(self) -> None:
+        case = self.took("support.reported", key="a", title="a")
+        self.log.move(case.id, lambda c: model.woken(c, service.now()))
+        self.assertEqual((await self.facts()).starting, frozenset())  # Temporal has no run under its wake's key
 
 
 class Adapters(unittest.TestCase):

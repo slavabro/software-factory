@@ -37,4 +37,3 @@ class ProcessSettings:
     # (`catchup_window_seconds`); with a buffering overlap, how many missed runs are replayed.
     # chosen: how late a missed run is still worth running, and so how big a backlog downtime leaves, is the product's
     catchup_window: timedelta = timedelta(hours=1)
-    runs_limit: int = 10  # recent runs listed per schedule

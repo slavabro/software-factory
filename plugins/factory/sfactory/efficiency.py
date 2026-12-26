@@ -1302,15 +1302,14 @@ def fix_for(detector: str) -> str:
     return FIXES.get(detector) or FIXES["runtime-*" if detector.startswith("runtime-") else "scan-error"]
 
 
-def patterns(report: Report, max_tasks: int, show: Callable[[str], str]) -> dict:
+def patterns(report: Report, show: Callable[[str], str]) -> dict:
     """The scan's findings as patterns, one per (department, detector): a fix removes a pattern, not one session's
     symptom, and goes to the department that owns what it changes. Ranked by the machine time at stake (`seconds`),
     then by how many sessions it recurs in: time lost is what the principal optimises, so its $ is shown beside and
-    never ranked by (a pattern with no time measured ranks by recurrence). The first `max_tasks` kept (`left` says how
-    many were not). Each carries its class of time lost (`LOST_CLASS`), its typical fix and the timeline of its worst
-    session (`show`). The rest are folded into `later`, each on a line with no timeline: none is cut, and the work
-    stays one timeline per kept pattern however many there are. A scan error is a pattern of its own. `outcome` is
-    `nothing` when there is none."""
+    never ranked by. Every pattern with time lost measured is kept, and a scan error (a pattern of its own): by what
+    was measured, no count. Each carries its class of time lost (`LOST_CLASS`), its typical fix and the timeline of its
+    worst session (`show`). One with no time measured is folded into `later` (`left` says how many), on a line with no
+    timeline: shown, not filed. `outcome` is `nothing` when none is kept."""
     groups: dict[tuple[str, str], list[Finding]] = {}
     for f in report.findings:
         groups.setdefault((f.department, f.detector), []).append(f)
@@ -1328,11 +1327,12 @@ def patterns(report: Report, max_tasks: int, show: Callable[[str], str]) -> dict
     made += [{"department": "", "detector": "scan-error", "lost": "", "seconds": 0.0, "usd": 0.0, "count": 1,
               "sessions": [], "items": [e],
               "what": [e], "fix": fix_for("scan-error")} for e in report.errors]
-    kept = made[:max_tasks]
+    kept = [p for p in made if p["seconds"] > 0 or p["detector"] == "scan-error"]
+    later = [p for p in made if p not in kept]
     for p in kept:
         p["worst"] = {"session": p["sessions"][0], "timeline": show(p["sessions"][0])} if p["sessions"] else None
     return {"since": report.since, "scope": report.scope, "sessions": report.sessions, "usd": report.usd,
-            "patterns": kept, "left": len(made) - len(kept), "later": made[max_tasks:],
+            "patterns": kept, "left": len(later), "later": later,
             "outcome": "found" if kept else "nothing"}
 
 
@@ -1350,7 +1350,7 @@ def write_patterns(made: dict, out) -> str:
              f"{made['scope']}, since {made['since']} UTC: {made['sessions']} sessions, ${made['usd']:,.2f} estimated. "
              f"{len(made['patterns'])} patterns, ranked by the machine time at stake, then by how often they recur "
              "($ beside each, not ranked by)"
-             + (f"; {made['left']} more left for the next run." if made["left"] else ".")]
+             + (f"; {made['left']} more with no time measured, not filed." if made["left"] else ".")]
     for n, p in enumerate(made["patterns"], 1):
         lines += ["", f"## {n}. {p['department'] or 'The scan'}: {p['detector']}", "",
                   f"- Time at stake: {_minutes(p['seconds'])}" + (f" ({p['lost']})" if p["lost"] else "")
@@ -1361,12 +1361,12 @@ def write_patterns(made: dict, out) -> str:
         if p.get("worst"):
             lines += ["", f"Worst session `{p['worst']['session']}`:", "", "```", p["worst"]["timeline"], "```"]
     if made.get("later"):
-        lines += ["", "## Left for the next run", ""]
+        lines += ["", "## No time measured: shown, not filed", ""]
         lines += [f"- {p['department'] or 'The scan'}: {p['detector']} · {_minutes(p['seconds'])} · ${p['usd']:,.2f} · "
                   f"{len(p['sessions'])} sessions" for p in made["later"]]
     (out / "patterns.md").write_text("\n".join(lines) + "\n")
     return f"{len(made['patterns'])} pattern{'s' if len(made['patterns']) != 1 else ''} to fix" + (
-        f", {made['left']} left for the next run" if made["left"] else "")
+        f", {made['left']} with no time measured" if made["left"] else "")
 
 
 def session_for_show(cfg: Config, session: str) -> Session | None:

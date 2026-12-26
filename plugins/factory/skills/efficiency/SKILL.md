@@ -23,7 +23,7 @@ Code has scanned and grouped: your input `patterns` (by hand, `factory step effi
 `patterns.md` where you run it; `factory efficiency scan --json` is the raw scan). Each pattern is one department
 (the owner of the skills, agents and runs its fix changes) and one detector, ranked by the machine time at stake (an upper
 bound: findings overlap; its class of time lost beside it) and then by how often it recurs, with its $ shown but
-never ranked by, at most `[efficiency] max_tasks` (the rest listed, one line each, for the next run). Each carries the paths or
+never ranked by: every pattern with time lost measured (those with none listed, one line each, not filed). Each carries the paths or
 commands behind it, its typical fix and the timeline of its worst session; a scan error (a failing `runtime_usage`
 command) is a pattern of its own. `Direct` is the principal's own sessions: its fixes go to CLAUDE.md, hooks and
 defaults, or to declaring an owner for the skills it ran. These are facts: don't scan, group or rank again.
@@ -50,5 +50,5 @@ owning department, the evidence (findings, sessions, $) and the expected saving.
 ## 5. Report
 
 Write the digest to `$FACTORY_REPORT` (never `git add` it) and print it last: the window and totals, then per
-department the top patterns with the time and $ at stake and the fix filed for each (link), corrections worth a rule, and what was left for next run.
+department the top patterns with the time and $ at stake and the fix filed for each (link), corrections worth a rule, and what had no time measured.
 Plain words; no colour-only signals.

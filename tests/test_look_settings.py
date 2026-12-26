@@ -19,18 +19,18 @@ class LookSettingsTest(unittest.TestCase):
     def test_no_section_gives_the_defaults(self):
         self.assertEqual(settings.parse(None, "x"), settings.LookSettings())
         d = settings.LookSettings()
-        self.assertEqual((d.serve, d.ready, d.widths, d.schemes, d.settle_ms), ("", "/", (1280, 390), ("light", "dark"), 700))
+        self.assertEqual((d.serve, d.ready, d.widths, d.schemes, d.settle_ms), ("", "/", (1280, 390), ("light", "dark"), 0))
 
     def test_a_full_section_is_read(self):
-        got = settings.parse({"serve": " python3 -m http.server $PORT ", "ready": "/health", "start_seconds": 5,
+        got = settings.parse({"serve": " python3 -m http.server $PORT ", "ready": "/health",
                               "widths": [800], "schemes": ["dark"], "settle_ms": 0, "browser": "chromium"}, "x")
-        self.assertEqual(got, settings.LookSettings("python3 -m http.server $PORT", "/health", 5, (800,), ("dark",), 0,
+        self.assertEqual(got, settings.LookSettings("python3 -m http.server $PORT", "/health", (800,), ("dark",), 0,
                                                     "chromium"))
 
     def test_each_bad_value_names_its_key(self):
         for raw, key in [({"widths": [0]}, "widths"), ({"widths": []}, "widths"), ({"widths": [True]}, "widths"),
                          ({"schemes": ["sepia"]}, "schemes"), ({"settle_ms": -1}, "settle_ms"),
-                         ({"ready": "health"}, "ready"), ({"start_seconds": 0}, "start_seconds"),
+                         ({"ready": "health"}, "ready"), ({"start_seconds": 60}, "start_seconds"),
                          ({"serve": 3}, "serve"), ({"colour": "x"}, "colour")]:
             with self.subTest(key=key, raw=raw), self.assertRaises(settings.LookSettingsError) as caught:
                 settings.parse(raw, ".factory.toml")

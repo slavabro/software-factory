@@ -18,14 +18,14 @@ contents: the first run that sees a new key builds it, every other run links it,
 The build runs in the worktree and must leave the finished environment in `$ENV_DIR`: the folder it will always live
 in, because a venv records its own path. It is shared read-only in spirit, never copied: a flow that installs into it
 (an upgrade) lists itself in `private_for` and gets its own build in the worktree, the old way, off the same package
-caches. Builds of one key never run twice at once, a failed build leaves nothing behind, and old keys are removed.
+caches. Builds of one key never run twice at once, a failed build leaves nothing behind, and a key no worktree of
+the repo links any more is removed (by state: a run's link is what says it is wanted, no count and no age).
 """
 
 from __future__ import annotations
 
 import fcntl
 import hashlib
-import os
 import shutil
 import subprocess
 import time
@@ -37,8 +37,6 @@ from . import hostos
 
 READY = ".factory-env-ready"
 PRIVATE = Path(".factory-run") / "env"  # a flow that changes an environment builds its own here, in the run's folder
-KEEP = 3  # keys kept per environment: the current one and the last few before it
-UNUSED_DAYS = 14  # an older key unused this long is removed
 
 
 @dataclass
@@ -143,42 +141,81 @@ def ensure(root: Path, envs: list[Env], worktree: Path, env: dict, log, process:
     root.mkdir(parents=True, exist_ok=True)
     for item in shared:
         target = folder(root, item, worktree)
-        if not (target / READY).is_file():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with open(target.parent / f".{target.name}.lock", "w") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)  # one build per key; the others wait here, then find it ready
-                if not (target / READY).is_file():
-                    log.write(f"environment {item.name}: building {target.name} (once for these inputs)\n")
-                    shutil.rmtree(target, ignore_errors=True)
-                    started = time.time()
-                    try:
-                        code = _run(item.build, worktree, env, log, target)
-                    except BaseException:
-                        shutil.rmtree(target, ignore_errors=True)
-                        raise
-                    if code or not _target(target, item).is_dir():
-                        shutil.rmtree(target, ignore_errors=True)
-                        log.write(f"environment {item.name}: the build failed" + ("" if code else f" (it left no $ENV_DIR/{item.inside})" if item.inside else " (it left no $ENV_DIR)") + "\n")
-                        return False
-                    (target / READY).write_text(f"{int(started)}\n")
-        else:
-            log.write(f"environment {item.name}: {target.name} is ready, linked\n")
-        os.utime(target / READY)  # used now: keeps it out of the cleanup
-        _place(worktree / item.link, _target(target, item))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target.parent / f".{target.name}.lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_SH)  # in use until its link is placed: a prune leaves a key held
+            if not _ready_or_built(item, target, worktree, env, log, held):
+                return False
+            _place(worktree / item.link, _target(target, item))
     _exclude(worktree, [e.link for e in envs])
     for item in shared:
-        prune(root / item.name)
+        prune(root / item.name, linked(root / item.name, item, worktree))
     return True
 
 
-def prune(store: Path, keep: int = KEEP, days: int = UNUSED_DAYS, now: float | None = None) -> list[str]:
-    """Remove all but the newest `keep` keys of an environment, those unused for `days` days first. A key a run is
-    using is only linked, never held open, so its mtime (touched by every use) is what says it is wanted."""
-    now = time.time() if now is None else now
-    ready = sorted((p for p in store.glob(f"*/{READY}")), key=lambda p: p.stat().st_mtime, reverse=True)
+def _ready_or_built(item: Env, target: Path, worktree: Path, env: dict, log, held) -> bool:
+    """The key ready, built first when it is new; False (said in the log) when its build fails. `held`: the key's lock,
+    held shared by the caller; a build takes it whole, then gives it back shared."""
+    if (target / READY).is_file():
+        log.write(f"environment {item.name}: {target.name} is ready, linked\n")
+        return True
+    fcntl.flock(held, fcntl.LOCK_EX)  # one build per key; the others wait here, then find it ready
+    try:
+        if (target / READY).is_file():
+            log.write(f"environment {item.name}: {target.name} is ready, linked\n")
+            return True
+        log.write(f"environment {item.name}: building {target.name} (once for these inputs)\n")
+        shutil.rmtree(target, ignore_errors=True)
+        started = time.time()
+        try:
+            code = _run(item.build, worktree, env, log, target)
+        except BaseException:
+            shutil.rmtree(target, ignore_errors=True)
+            raise
+        if code or not _target(target, item).is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+            log.write(f"environment {item.name}: the build failed" + ("" if code else f" (it left no $ENV_DIR/{item.inside})" if item.inside else " (it left no $ENV_DIR)") + "\n")
+            return False
+        (target / READY).write_text(f"{int(started)}\n")
+        return True
+    finally:
+        fcntl.flock(held, fcntl.LOCK_SH)  # built or not: held shared again until the caller's link is placed
+
+
+def linked(store: Path, item: Env, worktree: Path) -> set[str] | None:
+    """The keys of `store` (one environment's) that a worktree of the repo links now: what says a key is wanted.
+    None when git can't list the repo's worktrees: then nothing is known unwanted."""
+    listed = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=worktree, capture_output=True, text=True)
+    if listed.returncode:
+        return None
+    store = store.resolve()
+    keys: set[str] = set()
+    for line in listed.stdout.splitlines():
+        if not line.startswith("worktree "):
+            continue
+        try:
+            got = (Path(line[len("worktree "):]) / item.link).resolve().relative_to(store)
+        except (OSError, ValueError):
+            continue  # no link there, or one to somewhere else (its own build)
+        keys.add(got.parts[0])
+    return keys
+
+
+def prune(store: Path, wanted: set[str] | None) -> list[str]:
+    """Remove each key of the environment no worktree links (`wanted`, from `linked`; None: unknown, nothing goes)
+    and no run holds (its lock, held from before its link is placed). By state, never by a count or an age."""
+    if wanted is None:
+        return []
     gone = []
-    for index, marker in enumerate(ready):
-        if index >= keep and now - marker.stat().st_mtime > days * 86400:
+    for marker in sorted(store.glob(f"*/{READY}")):
+        key = marker.parent.name
+        if key in wanted:
+            continue
+        with open(store / f".{key}.lock", "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                continue  # a run is linking it now
             shutil.rmtree(marker.parent, ignore_errors=True)
-            gone.append(marker.parent.name)
+            gone.append(key)
     return gone

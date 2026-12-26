@@ -465,7 +465,7 @@ class ConfigTests(Base):
         self.assertEqual(cfg.efficiency.limit("repeat_read_min"), 5)
         self.assertEqual(cfg.efficiency.limit("poll_min"), config.DEFAULT_THRESHOLDS["poll_min"])
         for bad in ('thresholds = { repeat_reads = 5 }\n', 'thresholds = { poll_min = "5" }\n', 'scope = "mine"\n',
-                    'sources = ["logs"]\n', 'corrections = ["("]\n', 'max_tasks = "5"\n'):
+                    'sources = ["logs"]\n', 'corrections = ["("]\n', 'max_tasks = 5\n'):
             with self.assertRaises(config.ConfigError, msg=bad):
                 self.cfg(bad)
         with self.assertRaisesRegex(config.ConfigError, "unknown key efficiency.schedule"):  # a flow's (D-10)

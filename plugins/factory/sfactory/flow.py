@@ -3275,7 +3275,23 @@ class _Tree:
 
 _TREES: dict[tuple[str, str], _Tree] = {}  # (repo, commit) -> its tree, the most recent last
 _TREES_LOCK = threading.Lock()
-_TREES_KEPT = 8
+
+
+def _pinned(root: Path) -> set[str]:
+    """The commits the repo's open flow runs are pinned to (config.PIN): the trees still wanted besides the newest."""
+    try:
+        out = subprocess.run(["git", "for-each-ref", "--format=%(objectname)", config_mod.PIN], cwd=root,
+                             capture_output=True, text=True)
+    except OSError:  # the repo is gone: none of its runs is open
+        return set()
+    return set(out.stdout.split()) if out.returncode == 0 else set()
+
+
+def _unwanted(trees: Mapping[tuple[str, str], _Tree], pinned: Mapping[str, set[str]]) -> list[tuple[str, str]]:
+    """The trees to let go, by state: none a reader holds, the newest of each repo, nor one an open run is pinned to
+    (`pinned`: each repo's pins). No count of trees."""
+    newest = {repo: (repo, commit) for repo, commit in trees}  # the most recent last
+    return [k for k, t in trees.items() if t.users == 0 and newest[k[0]] != k and k[1] not in pinned.get(k[0], set())]
 
 
 def _extract(root: Path, commit: str) -> _Tree:
@@ -3321,7 +3337,8 @@ def unpin_run(root: Path, run_id: str) -> None:
 @contextlib.contextmanager
 def at_ref(root: Path, ref: str) -> Iterator[sdlc.Project]:
     """The project as committed at `ref` (e.g. origin/main): what its runs use, whatever the checkout holds. Each
-    commit is extracted once and kept (the last few), so reading it again is quick until `ref` moves; every call
+    commit is extracted once and kept while it is read, newest of its repo, or pinned by an open run (`_unwanted`), so
+    reading it again is quick until `ref` moves; every call
     gets its own Project, so a change made to one in memory is never seen by another."""
     found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=root,
                            capture_output=True, text=True)
@@ -3337,9 +3354,12 @@ def at_ref(root: Path, ref: str) -> Iterator[sdlc.Project]:
     if tree is None:
         made = _extract(root, key[1])
         with _TREES_LOCK:
+            repos = {repo for repo, _ in _TREES}
+        pinned = {repo: _pinned(Path(repo)) for repo in repos | {key[0]}}  # read off the lock: git may be slow
+        with _TREES_LOCK:
             tree = _TREES.setdefault(key, made)
             tree.users += 1
-            for old in [k for k, t in _TREES.items() if t.users == 0][:max(0, len(_TREES) - _TREES_KEPT)]:
+            for old in _unwanted(_TREES, pinned):
                 _TREES.pop(old).folder.cleanup()
         if tree is not made:
             made.folder.cleanup()

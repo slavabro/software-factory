@@ -303,7 +303,7 @@ def step(cfg: config_mod.Config, args: argparse.Namespace) -> int:
                 s = efficiency.session_for_show(cfg, session)
                 return efficiency.show_text(s) if s else f"no session {session} with model requests"
 
-            made = efficiency.patterns(efficiency.scan(cfg), cfg.efficiency.max_tasks, shown)
+            made = efficiency.patterns(efficiency.scan(cfg), shown)
             out = Path(os.environ["FACTORY_OUT"]) if os.environ.get("FACTORY_OUT") else Path.cwd()
             summary, links, outcome = efficiency.write_patterns(made, out), [], made["outcome"]
         else:
