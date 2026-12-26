@@ -48,7 +48,7 @@ from engine.factory import enginedeploy, install, runlog
 from engine.settings import NAMESPACE, EngineSettings
 from engine.support import service
 from engine.worker import make_worker
-from tests import STATE, test_support as support_tests
+from tests import IN_A_RUN, STATE, test_support as support_tests
 from tests.repo_fixture import PROJECT, QA_SCHEDULE, git, make_repo
 
 SCRIPT = "<script>alert(1)</script>"
@@ -875,6 +875,7 @@ class SafetyTest(unittest.TestCase, Isolated, Served):
         page = self.deploy_page(headers["location"], "Failed (exit 3)")
         self.assertIn('data-state="failed"><svg', page)
 
+    @unittest.skipIf(IN_A_RUN, "a flow step's box hides the process table: this test asks whether a deploy it started runs")
     def test_a_second_deploy_is_refused_while_one_runs(self):
         self.sign_in()
         self.source_checkout('sleep 3\n')

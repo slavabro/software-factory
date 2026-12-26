@@ -12,8 +12,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
-from isolation import STATE  # noqa: E402
+from isolation import IN_A_RUN, STATE  # noqa: E402
 
 os.environ.pop("FACTORY_CODE", None)  # a run pins it to the engine's build: the tests run the code under test
 
-__all__ = ["STATE"]
+__all__ = ["IN_A_RUN", "STATE"]

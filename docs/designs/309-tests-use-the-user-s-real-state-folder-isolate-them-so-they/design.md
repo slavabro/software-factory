@@ -1,6 +1,6 @@
 # #309: Tests use the user's real state folder: isolate them so they run inside an agent's box
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -99,11 +99,11 @@ Fixtures reused: `shell`, `answer`, `event` in `tests/test_agentresult.py`.
 
 ## Implementation Checklist
 
-1. Modify `plugins/factory/sfactory/agentresult.py`: add the sqlite row to `BOX_SIGNATURES`.
-2. Modify `engine/tests/__init__.py`: export `IN_A_RUN`.
-3. Modify `engine/tests/test_desk.py`: import `IN_A_RUN` and skip the deploy-lock test inside a run.
-4. Modify `tests/test_agentresult.py`: add the test above.
-5. Run `python3 -m unittest tests.test_agentresult tests.test_isolation` and `(cd engine && python -m unittest tests.test_isolation tests.test_flow_hold)` and fix what they report.
+1. [x] Modify `plugins/factory/sfactory/agentresult.py`: add the sqlite row to `BOX_SIGNATURES`.
+2. [x] Modify `engine/tests/__init__.py`: export `IN_A_RUN`.
+3. [x] Modify `engine/tests/test_desk.py`: import `IN_A_RUN` and skip the deploy-lock test inside a run.
+4. [x] Modify `tests/test_agentresult.py`: add the test above.
+5. [x] Run `python3 -m unittest tests.test_agentresult tests.test_isolation` and `(cd engine && python -m unittest tests.test_isolation tests.test_flow_hold)` and fix what they report.
 
 ## Acceptance Criteria
 
