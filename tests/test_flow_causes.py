@@ -533,17 +533,41 @@ class SleepTests(Cases):
         self.assertEqual([c["attempt"] for c in flow._cause_lines(run.id, "verify")], [1, 2])  # no try kept twice
 
     def test_a_lost_script_try_held_for_an_event_is_not_ended(self):
-        """A script try that waits for an event leaves its row open on purpose: lost, its end says it waits."""
+        """A script try whose commands said it waits for an event leaves its row open on purpose: lost, its end says it
+        waits."""
         repo = self.project(process(), "true")
         run = runlog.start(SHOP, str(repo), "feature", target="task", subject="waits")
         with self.merged(repo) as p:
             self.to_verify(p, run)
             row = runlog.begin(run.id, "verify")
+            out = outputs.folder(run.id, "verify", row.attempt)
+            out.mkdir(parents=True, exist_ok=True)
+            outputs.result_path(out).write_text(json.dumps({"summary": "not yet", "waits": {"pr": "1"}}))  # its word
             runlog.await_event(run.id, ["demo.came"], {"pr": "1"})
             ended = flow.end(p, run.id, "verify", "failed", "heartbeat timeout", attempt=row.attempt, checked=True,
                              cause=runlog.WORLD, lost=lambda begun: False)
         self.assertEqual(ended["result"], "waiting")
         self.assertEqual((runlog.get(run.id).steps[-1].ended, flow._cause_lines(run.id, "verify")), (None, []))
+
+    def test_a_lost_re_read_of_a_woken_waiting_step_ends_as_lost_not_as_waiting(self):
+        """A waiting step was woken and its commands read the state again (the read removed their result file) when the
+        server gave the try up: the run is still held for the old wait, but this try never said it waits. Its end is
+        the world's failure, kept as a cause, or, slept through, interrupted."""
+        for slept, want in ((False, ("failed", runlog.WORLD)), (True, ("interrupted", ""))):
+            with self.subTest(slept=slept):
+                repo = self.project(process(), "true")
+                run = runlog.start(SHOP, str(repo), "feature", target="task", subject=f"re-read{slept}")
+                with self.merged(repo) as p:
+                    self.to_verify(p, run)
+                    row = runlog.begin(run.id, "verify")
+                    outputs.folder(run.id, "verify", row.attempt).mkdir(parents=True, exist_ok=True)
+                    runlog.await_event(run.id, ["demo.came"], {"pr": "1"})  # the old wait; its result file is gone
+                    ended = flow.end(p, run.id, "verify", "failed", "heartbeat timeout", attempt=row.attempt,
+                                     checked=True, cause=runlog.WORLD, lost=lambda begun: slept)
+                last = runlog.get(run.id).steps[-1]
+                self.assertEqual((ended["result"], last.result, last.cause), (want[0], *want))
+                self.assertIsNotNone(last.ended)
+                self.assertEqual(len(flow._cause_lines(run.id, "verify")), 0 if slept else 1)  # the loss is recorded
 
     def test_it_runs_again_after_every_sleep_and_never_ends_for_it(self):
         _, run, nxt = self.interrupted(8)  # no count: however often the machine sleeps

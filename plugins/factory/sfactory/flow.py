@@ -1724,15 +1724,19 @@ def _lost_script(project: sdlc.Project, run: runlog.Run, step: str, attempt: int
                  lost: Callable[[str], bool] | None) -> dict[str, Any]:
     """A script step whose try the server gave up on, and that no try of it still running ended (its worker gone):
     its open row ends as its commands' own end would (`_close_script`). A try that gave its answer and left its row
-    open on purpose, asking a person whether it runs again (`asks`) or held for an event (`waiting`), has ended: that
-    answer is its end, said again, and nothing is closed or kept a second time."""
+    open on purpose, asking a person whether it runs again (`asks`) or held for an event its commands said it waits
+    for (`waiting`), has ended: that answer is its end, said again, and nothing is closed or kept a second time. A
+    woken step's re-read lost before its commands said so ends as lost, though the run is still held for the old wait."""
     if lost is None:
         raise FlowError(f"script step `{step}` ends by its own commands (execute), or when its try was lost")
     row = run.open_step
     if row is None or row.step != step or attempt and row.attempt != attempt:
         raise FlowError(f"step `{step}` (attempt {attempt}) is not the open step of run `{run.id}`")
     entry = _expect(project, run, step, ("script",))
-    said = "asks" if asks_again(run) == step else "waiting" if runlog.waiting(run) else ""
+    # a wait is this try's own only when its commands said it (their result file, which each read removes as it
+    # starts): a woken step's re-read that was lost still has the run held for the old wait, and ends as lost
+    said_waits = outputs.read_waits(outputs.folder(run.id, step, row.attempt)) is not None
+    said = "asks" if asks_again(run) == step else "waiting" if said_waits and runlog.waiting(run) else ""
     if said:
         return {"step": step, "ok": False, "result": said, "attempt": row.attempt, "already": True,
                 "asks": agentsession.asked(run.id, step) if said == "asks" else "", "hooks": [], "outputs": {},
