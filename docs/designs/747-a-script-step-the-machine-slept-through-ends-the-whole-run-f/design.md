@@ -105,10 +105,10 @@ Reuse `SleptTimeoutTest` (`heartbeat_timeout_seconds: 10`, `isolation.slept`, `n
 
 ## Acceptance Criteria
 
-- [ ] `FlowWorkflow._exec` in `engine/engine/workflows/flow.py` ends a step whose `flow_exec` was lost to a timeout through `flow_end` (`lost=True`, `cause=world`), behind `workflow.patched("script-step-lost")`.
-- [ ] A script step lost while the machine slept ends `interrupted`, counts no failure, runs again and the run ends ok (test 1).
-- [ ] A script step lost with no sleep ends `failed` with cause `world`, runs again by the flow's rule, and the run is never failed with cause `engine` (test 2).
-- [ ] An `ActivityError` that is not a timeout still goes up to the run's outer handler (read the code).
+- [x] `FlowWorkflow._exec` in `engine/engine/workflows/flow.py` ends a step whose `flow_exec` was lost to a timeout through `flow_end` (`lost=True`, `cause=world`), behind `workflow.patched("script-step-lost")`.
+- [x] A script step lost while the machine slept ends `interrupted`, counts no failure, runs again and the run ends ok (test 1).
+- [x] A script step lost with no sleep ends `failed` with cause `world`, runs again by the flow's rule, and the run is never failed with cause `engine` (test 2).
+- [x] An `ActivityError` that is not a timeout still goes up to the run's outer handler (read the code).
 
 ## Open Questions
 
