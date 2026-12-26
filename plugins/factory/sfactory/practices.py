@@ -38,7 +38,25 @@ SECTIONS = ("Digest", "Why and how")  # in SKILL.md
 CHECKS = ("Design checks", "Signs in a diff")  # in references/checks.md
 KEYS = {"markers", "mode", "when", "when_text", "when_added", "version", "reviewed", "fixed", "bar_habit"}
 NAME = re.compile(r"[a-z][a-z0-9-]*")
-MAX_LINES, MAX_DIGEST, MAX_DESCRIPTION, MAX_LISTED = 160, 15, 1024, 300  # a practice's lines (SKILL.md + checks), its digest, its description
+# source: the Agent Skills specification (agentskills.io/specification), `description`: "Max 1024 characters"
+MAX_DESCRIPTION = 1024
+
+
+@dataclass(frozen=True)
+class Limits:
+    """How much a shipped practice may hold: what a builder and a reviewer read on every step a practice applies to.
+    A project's own practice is its own to size."""
+
+    # A practice's length trades what a reader keeps against what it covers (its fixture tests whether the text earns
+    # its lines).
+    # chosen: no fact gives the length: the factory's authors choose it
+    lines: int = 160
+    # The digest is what a builder reads before every step; how many rules it holds trades coverage against attention.
+    # chosen: no fact gives it: the factory's authors choose it
+    digest: int = 15
+
+
+LIMITS = Limits()
 ADDENDUM_HEADING = "In this project"
 FENCE = "```"
 
@@ -113,9 +131,8 @@ def load_dir(read: Callable[[str], str | None], dirname: str, source: str, where
     if not description or len(description) > MAX_DESCRIPTION:
         problems.append(f"{where}/SKILL.md: `description` is one to {MAX_DESCRIPTION} characters: what the practice covers and when an agent should read it")
     elif source == "factory":
-        # a description is listed in every session that loads the skill: metered by every vendor, so short, third person, and it says when
-        if len(description) > MAX_LISTED:
-            problems.append(f"{where}/SKILL.md: `description` is {len(description)} characters; a listed description is at most {MAX_LISTED}")
+        # a description is listed in every session that loads the skill: third person, and it says when; its length
+        # counts toward the whole listing, which skillcheck holds to its budget (SC019)
         if not re.search(r"\bUse (when|before|after)\b", description):
             problems.append(f"{where}/SKILL.md: `description` says when to read it (`Use when ...`)")
         if re.search(r"\b(I|you|your|my|we)\b", description, re.I):
@@ -154,12 +171,12 @@ def load_dir(read: Callable[[str], str | None], dirname: str, source: str, where
         problems += [f"{where}/SKILL.md: no `## {s}` section" for s in SECTIONS if s not in sections]
         problems += [f"{where}/references/checks.md: no `## {s}` section" for s in CHECKS if s not in sections]
     lines = len(skill.splitlines()) + len(checks.splitlines())
-    if source == "factory" and lines > MAX_LINES:
-        problems.append(f"{where}: {lines} lines, over the {MAX_LINES} a practice may have (cut what a reader already knows, or split it)")
+    if source == "factory" and lines > LIMITS.lines:
+        problems.append(f"{where}: {lines} lines, over the {LIMITS.lines} a practice may have (cut what a reader already knows, or split it)")
     probe = Practice(name, description, [], "both", [], [], [], "", "", [], sections, lines, source, where)
     ids = [r for r, _ in probe.digest]
-    if source == "factory" and len(ids) > MAX_DIGEST:
-        problems.append(f"{where}/SKILL.md: the digest has {len(ids)} rules, over the {MAX_DIGEST} a builder reads")
+    if source == "factory" and len(ids) > LIMITS.digest:
+        problems.append(f"{where}/SKILL.md: the digest has {len(ids)} rules, over the {LIMITS.digest} a builder reads")
     problems += [f"{where}/SKILL.md: rule id `{r}` should start with `{name}.`" for r in ids if r.split(".")[0] != name]
     problems += [f"{where}/SKILL.md: rule id `{r}` is used twice" for r in sorted({i for i in ids if ids.count(i) > 1})]
     problems += [f"{where}/practice.toml: `fixed` names `{r}`, which the digest does not have" for r in meta.get("fixed", []) if r not in ids]

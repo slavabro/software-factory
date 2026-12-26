@@ -1361,9 +1361,10 @@ class Signal(unittest.IsolatedAsyncioTestCase):
 
     async def run_signal(self, take: Exception | None = None, sweep: Exception | None = None,
                          cancel: bool = False, said: tuple[str, ...] = ("opened",),
-                         build_after: float = 0.0) -> tuple[Any, list[str]]:
+                         build_after: float = 0.0, busy_for: float = 0.0) -> tuple[Any, list[str]]:
         """`said`: what each take answers in turn (the last repeats). `build_after`: seconds of the clock after which
-        a new build is made current and the waiting signal told (engine/behind.py), each time it waits."""
+        a new build is made current and the waiting signal told (engine/behind.py), each time it waits. `busy_for`:
+        seconds of the clock from the first take during which every take fails as passing trouble (a busy log)."""
         called: list[str] = []
         sweeping, released = asyncio.Event(), asyncio.Event()
 
@@ -1372,6 +1373,9 @@ class Signal(unittest.IsolatedAsyncioTestCase):
             called.append("take")
             if take:
                 raise take
+            info = activity.info()
+            if (info.current_attempt_scheduled_time - info.scheduled_time).total_seconds() < busy_for:
+                raise OSError("database is locked")
             return said[min(called.count("take"), len(said)) - 1]
 
         @activity.defn(name="support_sweep")
@@ -1410,6 +1414,12 @@ class Signal(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(called, ["take"])
         got, called = await self.run_signal(sweep=OSError("no origin"))
         self.assertEqual((got, called), ("opened", ["take", "sweep"]))  # one try: the next tick sweeps again
+
+    async def test_a_signal_sent_once_is_never_given_up_on_a_log_busy_for_long(self) -> None:
+        day = dt.timedelta(days=1).total_seconds()  # no time of its own ends the tries: the take lands once it can
+        got, called = await self.run_signal(busy_for=day)
+        self.assertEqual(got, "opened")
+        self.assertGreater(called.count("take"), 1)
 
     async def test_a_cancelled_one_is_cancelled(self) -> None:
         got, _ = await self.run_signal(cancel=True)

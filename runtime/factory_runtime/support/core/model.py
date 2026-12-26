@@ -16,6 +16,8 @@ CLEARED, DISMISSED, MERGED, GONE = "signal cleared", "dismissed", "merged", "wha
 QUIET = frozenset({DISMISSED, MERGED})  # closed so: the cause says nothing more for `reopen_hours`
 NEXT = "next"  # a `watch`: the cause's next occurrence
 OPERATE, TRIAGE, DIAGNOSE, QUESTION, MERGE = "operate", "triage", "diagnose", "ask", "merged"  # what is next
+# In escalation order (the highest is how far a case went); changed, every case already logged would read as another.
+# source: the case log's stored codes: every attempt it holds says its level by these
 CRASH, L1, L2, L3 = 0, 1, 2, 3  # an attempt's level: support's own run died, an operation, a diagnosis, a person
 STARTED, DONE, FAILED = "started", "done", "failed"  # an attempt's result
 

@@ -1086,21 +1086,21 @@ async def emit(client: Client, settings: EngineSettings, inp: EmitInput) -> Emit
     if not inp.listeners:
         return EmitResult()
 
-    def listening() -> tuple[list[tuple[FlowRef, str, str, bool]], int]:
-        found, depth_limit = [], 3
+    def listening() -> list[tuple[FlowRef, str, str, bool, int]]:
+        """Each listening flow, with its own project's chain depth (the catalog's `chain_depth`)."""
+        found = []
         for root, name in repo_refs(settings, inp.repo):
             ref0 = FlowRef(repo=str(root), project_id=name, process="")
             with merged(ref0) as project:
-                depth_limit = project.catalog.chain_depth
                 found += [(FlowRef(repo=str(root), project_id=name, process=pid), target, subject,
-                           bool(project.processes[pid].get("coalesce")))
+                           bool(project.processes[pid].get("coalesce")), project.catalog.chain_depth)
                           for pid, target, subject in factory_flow.listeners(project, inp.event, inp.data)]
-        return found, depth_limit
+        return found
 
-    listening_flows, limit = await asyncio.to_thread(listening)
+    listening_flows = await asyncio.to_thread(listening)
     started, stopped = [], ""
     key = f"{inp.event}-" + (hashlib.sha256(inp.id.encode()).hexdigest()[:16] if inp.id else uuid.uuid4().hex[:8])
-    for ref, target, subject, coalesce in listening_flows:
+    for ref, target, subject, coalesce, limit in listening_flows:
         if coalesce and await switched_off(client, ref):
             continue
         if not coalesce and inp.depth > limit:

@@ -50,8 +50,8 @@ Any tool that reads Agent Skills (Claude Code, Cursor, Copilot, Codex, Gemini CL
 `factory practices` adds what they cannot know (applicability, the project's addendum, waivers). `## Digest` is one self-contained
 imperative per line with a stable id: `- workflows.timeouts: every activity call sets a start-to-close timeout`. Rule ids are public:
 a rename keeps an alias for a release. `fixed` lists ids a project may not waive. A practice is at most 160 lines in all (SKILL.md and
-checks), the digest at most 15 rules, the addendum 40 lines: the limits are what the evidence supports, and each practice's
-fixture (below) is what tests whether the text earns its lines.
+checks) and the digest at most 15 rules (chosen by the factory's authors: `practices.Limits`), the addendum 40 lines (a project's
+`[practices] addendum_lines`); each practice's fixture (below) is what tests whether the text earns its lines.
 
 Builder and reviewer read different parts of one source: the builder the digest, then "Why and how" for the rule it is acting on; the
 reviewer `checks.md` and the digest. Nothing is written twice.
@@ -153,8 +153,8 @@ one misses is fixed in an addendum or the practice, and the result is recorded i
 Round two (Anthropic's skill-authoring guidance, Codex, Gemini CLI, Cursor, Windsurf, Kiro, Continue; SkillsBench, IFScale and the
 AGENTS.md study) confirmed the shape: Agent Skills is cross-vendor (Codex and Gemini CLI read the same SKILL.md), 160 lines is
 stricter than any vendor's 500, and accuracy falls with the number of rules, which is why the digest is 15 lines with the highest-risk
-rule first. It added: a **description lint** (third person, says when to read it, at most 300 characters, because a listed
-description is metered in every session), **a check for every rule** (each digest id is named by a design check or a sign in a diff, so
+rule first. It added: a **description lint** (third person, says when to read it; its length counts toward the whole listing, which
+skillcheck holds to its budget, SC019), **a check for every rule** (each digest id is named by a design check or a sign in a diff, so
 no rule is unenforceable prose), and `--changed` reading uncommitted work. Left as follow-ups: practice evals with a with/without
 baseline (F-82), a changelog, tombstoned ids and waiver expiry (F-83), and installing skills where each vendor's client looks (F-84).
 

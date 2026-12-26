@@ -123,7 +123,10 @@ def build_step_retry_policy(retry: dict[str, Any] | None) -> RetryPolicy:
     return RetryPolicy(**kwargs)
 
 
-# The longest duration a file may give (seconds): beyond it a value is a mistake, and timedelta overflows.
+# The longest duration a file may give (seconds): beyond it a value is a mistake. Temporal's server holds every
+# timeout in Go's time.Duration, int64 nanoseconds; this stays well clear of it, so no sum of two timeouts reaches it.
+# chosen: far past any step; below Temporal's Go time.Duration limit, cited
+# source: Go's `time` package, Duration: "approximately 290 years" at most
 MAX_DURATION_SECONDS = 10 * 365 * 24 * 3600
 # source: Temporal requires every activity to have a start_to_close or a schedule_to_close timeout (temporalio,
 # worker/_workflow_instance.py `_outbound_schedule_activity`). An activity that names no time of its own (a step with
