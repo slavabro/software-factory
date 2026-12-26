@@ -488,10 +488,12 @@ def scan(projects: Path | None = None, db: Path | None = None, con: sqlite3.Conn
     projects = PROJECTS if projects is None else projects
     own = con is None
     store = DB if db is None else db
-    with locks.held(store.with_name(store.name + ".scan")):
-        con = connect(db) if con is None else con
-        read = 0
-        try:
+    # connected before the lock: dropping an older store takes this same lock (`connect`), and flock is per open file,
+    # so taking it again inside would wait on itself
+    con = connect(db) if con is None else con
+    read = 0
+    try:
+        with locks.held(store.with_name(store.name + ".scan")):
             known = {r[0]: r[1:] for r in con.execute("SELECT path, size, mtime, offset, head FROM files")}
             for path in transcripts(projects):
                 try:
@@ -504,9 +506,9 @@ def scan(projects: Path | None = None, db: Path | None = None, con: sqlite3.Conn
                 con.execute("INSERT OR REPLACE INTO meta VALUES('gen', ?)", (str(int(_meta(con, "gen") or 0) + 1),))
             con.execute("INSERT OR IGNORE INTO meta VALUES('filled', '1')")  # every transcript read once: whole
             con.commit()
-        finally:
-            if own:
-                con.close()
+    finally:
+        if own:
+            con.close()
     return read
 
 
