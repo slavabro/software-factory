@@ -85,7 +85,7 @@ class World:
         """Read with the request, before the rollout starts (production.deploy): it is fixed for the rollout's life."""
         return RolloutPlan(waves=[RolloutWave(instances=["production/internal"], asks=self.first_asks),
                                   RolloutWave(instances=["production/eu", "production/us"], asks=self.asks)],
-                           soak_minutes=self.soak)
+                           soak_minutes=self.soak, yes_within_days=7)
 
     def turn(self) -> None:
         """One turn of the delivery feed: what it holds of each asked instance moves on."""
@@ -261,18 +261,20 @@ class RolloutTest(unittest.IsolatedAsyncioTestCase):
         got = await self.roll(World(unknown="production/internal"))
         self.assertEqual(got.outcome, "done")
 
-    async def test_a_wave_waits_for_its_yes_like_any_persons_wait_with_no_clock_to_end_it(self):
+    async def test_a_wave_nobody_answers_waits_until_its_policys_days_then_stops_saying_why(self):
         world = World(asks=True)
         handle = await self.start(world)
         while (await handle.query(RolloutWorkflow.progress)).doing != "waiting":
             await self.env.sleep(60)
             world.turn()
             await handle.signal(RolloutWorkflow.look)
-        await self.env.sleep(30 * 86400)  # past any clock a wave once had
-        still = await handle.query(RolloutWorkflow.progress)
-        self.assertEqual((still.outcome, still.doing, still.wave), ("running", "waiting", 2))
-        await handle.signal(RolloutWorkflow.approve, 2)
-        self.assertEqual((await self.feed(handle, world)).outcome, "done")
+        waiting = await handle.query(RolloutWorkflow.progress)
+        self.assertRegex(waiting.says, r"waits for your yes until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
+        await self.env.sleep(6 * 86400)  # before the plan's yes_within_days runs out: still waiting
+        self.assertEqual((await handle.query(RolloutWorkflow.progress)).doing, "waiting")
+        got = await self.feed(handle, world)
+        self.assertEqual(got.outcome, "stopped")
+        self.assertIn("had no yes within 7 days ([deploy] yes_within_days)", got.says)
 
     async def test_a_wave_whose_gate_asks_waits_for_a_yes_to_that_wave(self):
         world = World(asks=True)

@@ -3667,9 +3667,10 @@ def no_production_page(settings: EngineSettings, project: str) -> str:
 
 PREVIEW_WORDS = {"now": "Runs now", "back_to": "Goes back to", "release": "Release", "environment": "Environment",
                  "instance": "Instance", "waves": "Waves, in order", "soak_minutes": "Each wave stays healthy for",
+                 "yes_within_days": "A wave waits for your yes for",
                  "asks_again": "Asks you again before", "paused": "Paused because", "until": "Until",
                  "resumes": "Then", "then": "Then", "wave": "Wave"}
-PREVIEW_UNITS = {"soak_minutes": " min"}
+PREVIEW_UNITS = {"soak_minutes": " min", "yes_within_days": " days"}
 PREVIEW_HIDDEN = {"commit"}  # mechanics the API answers with; the page names the release instead
 
 

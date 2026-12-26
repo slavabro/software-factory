@@ -134,12 +134,18 @@ class RolloutWorkflow:
         for n, wave in enumerate(plan.waves, 1):
             self._p.wave = n
             if wave.asks and n > self._yes:
-                self._doing("waiting", f"wave {n} ({', '.join(wave.instances)}) waits for your yes")
+                within = timedelta(days=plan.yes_within_days)
+                until = (workflow.now() + within).strftime("%Y-%m-%d %H:%M UTC")
+                self._doing("waiting", f"wave {n} ({', '.join(wave.instances)}) waits for your yes until {until}")
                 if workflow.patched("rollout-says-it-waits"):  # in the action log; the machine is not held for it
                     await workflow.execute_activity(
                         "production_waits", args=[inp.project, inp.environment, self._p],
                         retry_policy=STEP_RETRY, summary=f"log that wave {n} waits for a yes")
-                await workflow.wait_condition(lambda: self._yes >= n)  # a person's wait: no clock ends it
+                try:  # a rollout has no stop of its own yet: its policy's days end a wave nobody answers
+                    await workflow.wait_condition(lambda: self._yes >= n, timeout=within)
+                except TimeoutError:
+                    raise Stop("stopped", f"wave {n} had no yes within {plan.yes_within_days} days "
+                                          "([deploy] yes_within_days)") from None
             self._doing("asking")
             asked: dict[str, str] = {}
             for key in wave.instances:

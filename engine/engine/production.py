@@ -257,7 +257,7 @@ def rollout_plan(settings: EngineSettings, project: str, environment: str) -> An
     waves = deploy_settings.waves(env, instances)
     return RolloutPlan(waves=[RolloutWave(instances=[i.key for i in wave],
                                           asks=not all(deploy_policy.alone(i.gate) for i in wave)) for wave in waves],
-                       soak_minutes=env.soak_minutes)
+                       soak_minutes=env.soak_minutes, yes_within_days=env.yes_within_days)
 
 
 def asks(record: Any, deploy: Any, capability: str = "request") -> None:
@@ -305,7 +305,7 @@ def deploy_preview(settings: EngineSettings, readings: Readings, project: str, e
     return {"environment": environment, "release": version,
             "now": {v.instance.key: (v.running.release if v.running else "nothing") for v in views},
             "waves": [[i.name for i in w] for w in waves], "soak_minutes": env.soak_minutes,
-            "asks_again": asking}
+            "asks_again": asking, "yes_within_days": env.yes_within_days}
 
 
 async def deploy(client: Any, settings: EngineSettings, project: str, environment: str, version: str,

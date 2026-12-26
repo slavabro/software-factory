@@ -327,6 +327,8 @@ class ProductionActionsTest(unittest.TestCase, Isolated, Served):
         self.assertIn("1: internal · 2: eu", page)
         self.assertIn("Asks you again before", page)
         self.assertIn("30 min", page)
+        self.assertIn("A wave waits for your yes for", page)  # [deploy] yes_within_days, before it is asked
+        self.assertIn("7 days", page)
 
     def test_the_page_keeps_the_last_rollout_beside_the_release_button(self):
         from engine.models import RolloutProgress

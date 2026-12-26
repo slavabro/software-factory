@@ -1,7 +1,7 @@
 """`[deploy]` in .factory.toml: a product's environments and the rules every instance of each follows, and the policy
 into each environment (docs/designs/deployments.md §3, docs/designs/instances.md). The instances themselves are live,
 in the record: setup joins one and teardown retires it (inventory.py). The policy's settings (release, gate,
-soak_minutes, replay_check) are declared, with their words, in policy.py.
+soak_minutes, yes_within_days, replay_check) are declared, with their words, in policy.py.
 
     [deploy]
     record = "github-deployments"   # where rollouts and instances are read from: github-deployments | factory-engine
@@ -20,6 +20,7 @@ soak_minutes, replay_check) are declared, with their words, in policy.py.
     places = [{ kind = "machine" }] # where an instance may join from; { kind = "machine", machine = "m1" } pins one
     min_instances = 1               # fewer answering is a finding (a floor, not a controller)
     silent_after_minutes = 15       # an instance not seen this long is silent: rollouts skip it, the Desk offers Retire
+    yes_within_days = 7             # a wave waiting for a person's yes this long: the rollout stops, saying so
     max_instances = 0               # 0: no limit
     url = "https://{machine}.example.ts.net"     # each instance's address: {machine}, {instance}, {environment}
     health = { path = "/health", expect = 200, parts = "services" }   # at that address (timeout_seconds: the liveness bound)
@@ -157,6 +158,7 @@ class Environment:
     # in at its own pace, which the factory is never told
     # chosen: no event says an instance is gone, and a person decides how long a quiet one still counts
     silent_after_minutes: int = 15
+    yes_within_days: int = int(policy.YES_WITHIN.default)
 
     def group(self, label: str) -> Group | None:
         return next((g for g in self.groups if g.label == label), None)
@@ -292,6 +294,7 @@ def _environment(name: str, raw: object, path: Path | str, addressed: bool = Fal
     gate = _policy(raw, policy.GATE, policy.GATE.default, path, where)
     check = _policy(raw, policy.REPLAY_CHECK, policy.REPLAY_CHECK.default, path, where)
     soak = _policy(raw, policy.SOAK, policy.SOAK.default, path, where)
+    yes_days = _policy(raw, policy.YES_WITHIN, policy.YES_WITHIN.default, path, where)
     waves_raw = raw.get("waves", [["*"]])
     if not isinstance(waves_raw, list) or not waves_raw or not all(isinstance(w, list) and w for w in waves_raw):
         raise _err(path, f"{where}.waves", 'a list of waves, each a list of selectors: [["label:canary"], ["*"]]')
@@ -348,4 +351,4 @@ def _environment(name: str, raw: object, path: Path | str, addressed: bool = Fal
         groups.append(Group(label, {s.key: _policy(body, s, None, path, gw)
                                     for s in policy.at(policy.GROUP) if s.key in body}))
     return Environment(name, gate, check, wave_list, soak, tuple(places), url, health, least, most, tuple(groups),
-                       silent)
+                       silent, yes_days)
