@@ -26,7 +26,7 @@ _COST_TYPES = typing.get_type_hints(costconfig.CostSettings)
 TABLES = frozenset({*(f"cost.{k}" for k in costconfig.COST_KEYS if typing.get_origin(_COST_TYPES[k]) is dict),
                     *costconfig.TABLE_SECTIONS, *(f"org.{k}" for k in org.TABLE_KEYS),
                     *(f"machine.{k}" for k in machine_settings.SHARED)})
-NUMBERS = frozenset(f"cost.{k}" for k in costconfig.COST_KEYS if float in typing.get_args(_COST_TYPES[k]))
+NUMBERS = frozenset(f"cost.{k}" for k in costconfig.COST_KEYS if float in (typing.get_args(_COST_TYPES[k]) or (_COST_TYPES[k],)))
 NAMES = (*sorted(f"cost.{k}" for k in costconfig.COST_KEYS), *costconfig.TABLE_SECTIONS,
          *sorted(f"org.{k}" for k in org.ORG_KEYS), *sorted(f"machine.{k}" for k in machine_settings.LOCAL_KEYS))
 

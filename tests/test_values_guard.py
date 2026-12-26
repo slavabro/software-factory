@@ -66,7 +66,8 @@ SETTINGS = [FACTORY / "sfactory" / p for p in (
     ROOT / "engine" / "engine" / "settings.py",
     ROOT / "engine" / "engine" / "readings.py",  # each reader's fresh: engine.toml's [readings."<kind>"] default
     ROOT / "runtime" / "factory_runtime" / "temporal" / "settings.py",  # a product's Temporal settings (TemporalSettings)
-    ROOT / "runtime" / "factory_runtime" / "process" / "settings.py"]  # its process settings (ProcessSettings)
+    ROOT / "runtime" / "factory_runtime" / "process" / "settings.py",  # its process settings (ProcessSettings)
+    ROOT / "runtime" / "factory_runtime" / "support" / "core" / "policy.py"]  # support's numbers (Policy)
 
 # The words of a name that say its value is a time, a wait, a try count, an interval, a cap or a threshold.
 WORDS = frozenset("""timeout timeouts wait waits interval delay grace retry retries attempt attempts tries every fresh

@@ -47,7 +47,7 @@ class FleetTest(unittest.TestCase, Isolated, Served):
         self.assertEqual((joined["id"], joined["label"], joined["roles"]), ("minipc", "Home mini PC", []))
         self.assertEqual(oct(os.stat(agent.TOKEN).st_mode & 0o777), "0o600")
         self.assertIn('control_plane_url = "' + self.url + '"', self.joiner_settings.read_text())
-        registry.report(self.settings, "home-mbp", agent.observe())  # what the Desk's own loop does every minute
+        registry.report(self.settings, "home-mbp", agent.observe())  # what the Desk's own loop does each beat
         mini = registry.get(self.settings, "minipc")
         self.assertEqual((mini.report["cores"], mini.reported_at is not None), (os.cpu_count(), True))
         page = pages.fleet_page(self.settings, ops.fleet(self.settings), "tok", time.time())
@@ -120,6 +120,17 @@ class FleetTest(unittest.TestCase, Isolated, Served):
         api.ACTIONS["fleet-remove"].run(api.Ctx(self.settings, "desk", lambda op: None), {"machine": "minipc"})
         with self.as_joiner(), mock.patch.object(agent.time, "sleep", side_effect=AssertionError("kept going")):
             self.assertEqual(agent.main(["agent"]), 0)
+
+    def test_a_reporting_machine_reports_within_every_liveness_bound_so_it_never_reads_as_silent(self):
+        class Slept(Exception):
+            pass
+        with self.as_joiner():
+            agent.join(self.url, "minipc", self.code())
+            install.set_setting("heartbeat_timeout_seconds", 600)
+            with mock.patch.object(agent.time, "sleep", side_effect=Slept) as slept, self.assertRaises(Slept):
+                agent.main(["agent"])
+        self.assertEqual(slept.call_args.args[0], 600 * 0.8)  # the bound's own beat, as a worker's heartbeat
+        self.assertLess(slept.call_args.args[0], 600)
 
     def test_a_machine_that_stops_reporting_reads_as_silent(self):
         registry.join(self.settings, "laptop", "Laptop")

@@ -34,7 +34,6 @@ with workflow.unsafe.imports_passed_through():
     from factory_runtime.process import STEP_RETRY
     from engine.models import RolloutCheck, RolloutInput, RolloutProgress
 
-YES_WITHIN = timedelta(days=7)  # a wave waiting for a person's yes this long: the rollout stops
 FALLEN = ("degraded", "down")  # a debounced health that fails a soak (watch.py WORSE)
 
 
@@ -135,13 +134,18 @@ class RolloutWorkflow:
         for n, wave in enumerate(plan.waves, 1):
             self._p.wave = n
             if wave.asks and n > self._yes:
-                self._doing("waiting", f"wave {n} ({', '.join(wave.instances)}) waits for your yes")
+                within = timedelta(days=plan.yes_within_days)
+                until = (workflow.now() + within).strftime("%Y-%m-%d %H:%M UTC")
+                self._doing("waiting", f"wave {n} ({', '.join(wave.instances)}) waits for your yes until {until}")
                 if workflow.patched("rollout-says-it-waits"):  # in the action log; the machine is not held for it
                     await workflow.execute_activity(
                         "production_waits", args=[inp.project, inp.environment, self._p],
                         retry_policy=STEP_RETRY, summary=f"log that wave {n} waits for a yes")
-                if not await self._waited(lambda: self._yes >= n, YES_WITHIN):
-                    raise Stop("stopped", f"wave {n} had no yes within {YES_WITHIN.days} days")
+                try:  # a rollout has no stop of its own yet: its policy's days end a wave nobody answers
+                    await workflow.wait_condition(lambda: self._yes >= n, timeout=within)
+                except TimeoutError:
+                    raise Stop("stopped", f"wave {n} had no yes within {plan.yes_within_days} days "
+                                          "([deploy] yes_within_days)") from None
             self._doing("asking")
             asked: dict[str, str] = {}
             for key in wave.instances:
@@ -159,13 +163,6 @@ class RolloutWorkflow:
             await self._soak(inp, n, asked, plan.soak_minutes)
             self._p.reached += wave.instances
             self._p.asked = {}
-
-    async def _waited(self, cond: object, within: timedelta) -> bool:
-        try:
-            await workflow.wait_condition(cond, timeout=within)  # type: ignore[arg-type]
-            return True
-        except TimeoutError:
-            return False
 
     async def _held(self, inp: RolloutInput, n: int, asked: dict[str, str]) -> dict[str, RolloutCheck]:
         """What the feed holds of each asked instance (a local read: the engine's own state)."""

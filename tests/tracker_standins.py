@@ -167,6 +167,7 @@ class FakeJira:
         self.links: dict[int, tuple[str, str]] = {}  # id -> (blocker, blocked)
         self.versions: list[dict[str, Any]] = []
         self.lock = threading.Lock()
+        self.busy: list[str] = []  # each answers one call with 429 and this Retry-After, as Jira's rate limit does
 
     def _stamp(self) -> str:
         return self.clock.tick().strftime("%Y-%m-%dT%H:%M:%S.000+0000")
@@ -277,6 +278,12 @@ def serve_jira(fake: FakeJira) -> ThreadingHTTPServer:
         def _go(self) -> None:
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length)) if length else None
+            if fake.busy:
+                self.send_response(429)
+                self.send_header("Retry-After", fake.busy.pop(0))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             code, out = fake.handle(self.command, self.path, body)
             raw = json.dumps(out).encode() if out is not None else b""
             self.send_response(code)

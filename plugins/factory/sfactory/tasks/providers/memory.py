@@ -37,6 +37,7 @@ def _now() -> str:
 class MemoryTracker:
     kind = "memory"
     can = frozenset({"create", "update", "rank", "parent", "blocked_by", "changes", "closes_on_merge", "setup"})
+    pace = 0.0  # in this process: nothing to spare
 
     def __init__(self, settings: TaskSettings, root: Path) -> None:
         self.settings = settings

@@ -501,7 +501,7 @@ class Desk:
         return list(zip(names, atonce.run(lambda n: self.ci(settings, n), names, settings.at_once.remote)))
 
     def report_self(self) -> None:
-        """The control plane reports on itself, as every joined machine does (sfactory/agent.py), every minute: the
+        """The control plane reports on itself, as every joined machine does (sfactory/agent.py), each liveness beat: the
         Desk's process is its agent, so a machine that runs the Desk needs no other service."""
         def loop() -> None:
             while not self._closing.is_set():
@@ -511,7 +511,7 @@ class Desk:
                     registry.report(settings, settings.machine, factory_agent.observe())
                 except Exception:  # noqa: BLE001 — a failed report shows as silence, never a dead Desk
                     pass
-                self._closing.wait(factory_agent.EVERY)
+                self._closing.wait(factory_agent.every())
         threading.Thread(target=loop, name="desk-report", daemon=True).start()
 
     def warm(self) -> None:

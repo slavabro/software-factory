@@ -205,8 +205,8 @@ merge, release and design decisions; teardown of a project deletes no decision r
   set per head SHA by the engine's GitHub app (a new commit resets it; the agent has no token for it), which also closes
   the `gh api … -f state=success` hole in the deny list. The `hold` label keeps its meaning until a GitHub window exists;
   it is then a mirror, and the gate fails closed when a mirror and the record disagree.
-- **Rollout.** A wave is a decision (subject = environment and wave, version = release and wave; expiry = today's
-  seven days). The rollout workflow awaits it behind `workflow.patched`, and the old `approve` signal stays as an alias for
+- **Rollout.** A wave is a decision (subject = environment and wave, version = release and wave; expiry = the
+  environment's `[deploy] yes_within_days`). The rollout workflow awaits it behind `workflow.patched`, and the old `approve` signal stays as an alias for
   running rollouts. A rollout a person started carries the first wave's yes as a person-made record.
 - **Agents asking** (last): `factory decision ask` runs in the sandbox (it is outward, allowed, never an answerer); the step
   ends in a `waiting` result and the flow restarts it with the answer as an input; `requires` and the `decision` input

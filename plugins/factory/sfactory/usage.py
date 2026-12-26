@@ -313,7 +313,6 @@ CREATE INDEX IF NOT EXISTS events_gen ON events(gen);
 CREATE INDEX IF NOT EXISTS events_session ON events(session_id);
 CREATE TABLE IF NOT EXISTS repos(cwd TEXT PRIMARY KEY, repo TEXT, capability TEXT, root TEXT);
 CREATE TABLE IF NOT EXISTS prs(root TEXT, branch TEXT, number INTEGER, merged_at TEXT, PRIMARY KEY(root, branch));
-CREATE TABLE IF NOT EXISTS pr_fetch(root TEXT PRIMARY KEY, fetched_at TEXT, ok INTEGER);
 """
 
 

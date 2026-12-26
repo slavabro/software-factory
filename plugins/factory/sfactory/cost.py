@@ -40,8 +40,6 @@ from .costconfig import Budget, CostConfig
 from .usage import NO_TASK, UsageRecord, Where
 
 STATE_FILE = "state.json"
-DEFAULT_STALE_HOURS = 6.0
-LANDED_REFRESH_HOURS = 6.0
 BY = ("department", "project", "agent", "process", "task", "session", "model")
 
 # Budget states, as a product's LLM-usage page: a word and a shape, never colour alone (CLAUDE.md rule 6).
@@ -125,8 +123,7 @@ class Settings:
 
     @property
     def stale_hours(self) -> float:
-        value = self.user.settings.stale_hours
-        return DEFAULT_STALE_HOURS if value is None else value
+        return self.user.settings.stale_hours
 
 
 def load(current: Path | None = None) -> Settings:
@@ -473,27 +470,20 @@ def run_blockers(root: Path, capability: str) -> list[str]:
 LANDED, NOT_LANDED, NOT_CHECKED = "landed", "not landed", "not checked"
 
 
-def merged_branches(root: str, refresh_hours: float = LANDED_REFRESH_HOURS, now: dt.datetime | None = None,
-                    gh: Callable[[str, str], list[dict] | None] | None = None) -> set[str] | None:
-    """Head branches of the repo's merged PRs (kept in the usage store), or None when `gh` can't tell. Each read asks
+def merged_branches(root: str, gh: Callable[[str, str], list[dict] | None] | None = None) -> set[str] | None:
+    """Head branches of the repo's merged PRs (kept in the usage store), or None when `gh` can't tell now. Each read asks
     only for what merged at or after the newest merge kept (`gh(root, since)`, GitHub's own time; "" the first time)
-    and adds it to what is kept: the work follows what changed, not the repo's history."""
-    now = now or dt.datetime.now(dt.timezone.utc)
+    and adds it to what is kept: the work follows what changed, not the repo's history, so it is read every time and
+    no window of its own ever shows a merge late."""
     con = usage.connect()
     try:
-        row = con.execute("SELECT fetched_at, ok FROM pr_fetch WHERE root=?", (root,)).fetchone()
-        fresh = row and (now - dt.datetime.fromisoformat(row[0])).total_seconds() < refresh_hours * 3600
-        if not fresh:
-            (since,) = con.execute("SELECT COALESCE(MAX(merged_at), '') FROM prs WHERE root=?", (root,)).fetchone()
-            prs = (gh or _gh_merged)(root, since)
-            if prs is not None:
-                con.executemany("INSERT OR REPLACE INTO prs VALUES(?,?,?,?)",
-                                [(root, p["headRefName"], p.get("number"), p.get("mergedAt")) for p in prs])
-            con.execute("INSERT OR REPLACE INTO pr_fetch VALUES(?,?,?)", (root, now.isoformat(), int(prs is not None)))
-            con.commit()
-            row = (now.isoformat(), int(prs is not None))
-        if not row[1]:
+        (since,) = con.execute("SELECT COALESCE(MAX(merged_at), '') FROM prs WHERE root=?", (root,)).fetchone()
+        prs = (gh or _gh_merged)(root, since)
+        if prs is None:
             return None
+        con.executemany("INSERT OR REPLACE INTO prs VALUES(?,?,?,?)",
+                        [(root, p["headRefName"], p.get("number"), p.get("mergedAt")) for p in prs])
+        con.commit()
         return {b for (b,) in con.execute("SELECT branch FROM prs WHERE root=?", (root,))}
     finally:
         con.close()
@@ -671,7 +661,7 @@ def hook(now: dt.datetime | None = None, spawn: bool = True) -> str:
         try:
             stale_hours = Settings(costconfig.load_user(), org=org_mod.Org()).stale_hours
         except (costconfig.CostConfigError, OSError):
-            stale_hours = DEFAULT_STALE_HOURS
+            stale_hours = costconfig.CostSettings().stale_hours
         if spawn and (computed is None or (now - computed).total_seconds() > stale_hours * 3600):
             _refresh_in_background()
         return "\n".join(lines)
