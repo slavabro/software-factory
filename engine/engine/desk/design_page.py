@@ -114,7 +114,16 @@ def body(args: Mapping[str, str]) -> str:
     states = " ".join(ui.pill(k) for k in ("running", "done", "failed", "paused", "waiting", "unknown"))
     return str(ui.lede(f"{ui.mark('failed', '1 sample run failed')} and 1 waits for you.") + listed + ui.section("Pills", f"<p>{states}</p>{counts}")
             + ui.section("Buttons", controls) + ui.section("A detail page", detail)
+            + ui.section("A long cell", long_cell())
             + ui.card("The part you act from", "<p>One box on a page.</p>") + kept() + forms() + details() + timing() + answering())
+
+
+def long_cell() -> str:
+    """A table cell with text too long for its column: cut with an ellipsis, all of it on hover, focus and tap."""
+    sentence = "A reason that runs on and on, far past what its column holds, so the table keeps its proportions. " * 3
+    return (f'<p class="note">The column keeps its width; focus the cell or tap it to read it whole.</p>'
+            + ui.table([ui.Col("Run"), ui.Col("Reason"), ui.Col("Took", num=True)],
+                       [["Build", ui.e(sentence.strip()), "4 min"], ["Ship", "Short", "1 min"]]))
 
 
 def timing() -> str:

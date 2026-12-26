@@ -400,6 +400,25 @@ class DesignSystemTest(unittest.TestCase):
         for name in tokens.FONTS:
             self.assertIn(f"--{name}:", css)
 
+    def test_a_long_cell_is_cut_to_its_column_and_read_whole_on_hover_focus_and_tap(self):
+        out = ui.table([ui.Col("Run"), ui.Col("Reason")], [["a", "words that run on " * 30]])
+        self.assertIn("words that run on " * 30, out)  # the text is whole in the page; the style cuts it
+        cut = "table.t td:not(.num):not(.title):not(:has(details,form,button,input,select,textarea,.menu))"
+        rule = declared(ui.CSS, cut)
+        for part in ("max-width:var(--cell-measure)", "text-overflow:ellipsis", "overflow:hidden", "white-space:nowrap"):
+            self.assertIn(part, rule)  # no cell is wider than the measure, and its cut ends in an ellipsis
+        self.assertIn("white-space:normal", declared(ui.CSS, f"{cut}[data-cut]:focus,{cut}[data-cut]:focus-within"))
+        self.assertIn("max-width:none", at_width(ui.CSS, "max-width:640px"))  # a phone stacks cells: nothing to cut
+        self.assertIn("--cell-measure:32ch", ui.CSS)
+        # the script gives a cut cell its whole text as a title and the focus (hover, keyboard, tap)
+        self.assertIn("td.title = td.textContent", ui.JS)
+        self.assertIn("td.tabIndex = 0", ui.JS)
+
+    def test_every_table_is_drawn_by_the_shared_component(self):
+        drawn = [p for root in ("plugins", "engine/engine") for p in (ROOT / root).rglob("*.py")
+                 if TABLE.search(p.read_text()) and "tests" not in p.parts]
+        self.assertEqual([p.relative_to(ROOT).as_posix() for p in drawn], ["plugins/factory/sfactory/ui/html.py"])
+
     def test_a_table_stacks_into_labelled_rows_on_a_phone(self):
         out = ui.table([ui.Col("Check", phone=False), ui.Col("Took", num=True)], [["Engine", "1 min"]])
         self.assertIn('<td class="num" data-label="Took">1 min</td>', out)
