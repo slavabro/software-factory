@@ -1,6 +1,6 @@
 # #747: A script step the machine slept through ends the whole run failed: it should run again, as an agent step does
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
@@ -99,9 +99,9 @@ Reuse `SleptTimeoutTest` (`heartbeat_timeout_seconds: 10`, `isolation.slept`, `n
 
 ## Implementation Checklist
 
-1. Modify `engine/engine/workflows/flow.py`: replace `_exec` with the code example.
-2. Modify `engine/tests/test_flow_engine.py`: add a script-step block that hangs once, a flow using it, and the two tests.
-3. Run `(cd engine && python -m unittest tests.test_flow_engine.SleptTimeoutTest)` and the new test class and fix what they report.
+- [x] 1. Modify `engine/engine/workflows/flow.py`: replace `_exec` with the code example.
+- [x] 2. Modify `engine/tests/test_flow_engine.py`: add a script-step block that hangs once, a flow using it, and the two tests.
+- [x] 3. Run `(cd engine && python -m unittest tests.test_flow_engine.SleptTimeoutTest)` and the new test class and fix what they report.
 
 ## Acceptance Criteria
 

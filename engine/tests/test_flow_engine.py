@@ -1040,12 +1040,17 @@ class WorldTimeoutTest(EngineCase):
 
 
 
-class SleptTimeoutTest(EngineCase):
-    """An agent step whose session the server timed out (its heartbeats stopped) while the machine slept ends
-    `interrupted`: no verdict, no failure counted, and it runs again. The evidence is the machine's own record of its
-    sleep (engine/sleeps.py), read when the step ends; the attempt keeps none of its own."""
+class SleptCase(EngineCase):
+    """A step whose activity's first own beat reaches the server and the rest are lost, as in a sleep (`nap`, recorded
+    just after that beat; None: the machine stayed awake). `flow` is the flow run; `own` says which beats are the
+    step's own word."""
 
     engine_settings = {"heartbeat_timeout_seconds": 10}  # a lost worker noticed in seconds, not minutes
+    flow = "hang"
+
+    @staticmethod
+    def own(word: dict) -> bool:
+        return "pid" in word  # the agent session's own word
 
     async def asyncSetUp(self):
         real = agent_acts.activity.heartbeat
@@ -1053,8 +1058,8 @@ class SleptTimeoutTest(EngineCase):
         self.nap: tuple[float, float] | None = (0.0, 0.1)  # the sleep, from just after the beat that reaches the server
         self.addCleanup(isolation.SLEPT.clear)
 
-        def once(*details):  # the agent's first beat reaches the server, the rest are lost as in a sleep
-            if details and isinstance(details[0], dict) and "pid" in details[0]:  # the session's own word
+        def once(*details):  # the step's first beat reaches the server, the rest are lost as in a sleep
+            if details and isinstance(details[0], dict) and self.own(details[0]):
                 if sent:
                     return
                 sent.append(details)
@@ -1075,8 +1080,14 @@ class SleptTimeoutTest(EngineCase):
     async def ran(self) -> runlog.Run:
         async with self.worker:
             await self.current()
-            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), "hang"))
+            res = await self.result(await ops.run_flow(self.client, self.settings, str(self.repo), self.flow))
         return runlog.get(res["run_id"])
+
+
+class SleptTimeoutTest(SleptCase):
+    """An agent step whose session the server timed out (its heartbeats stopped) while the machine slept ends
+    `interrupted`: no verdict, no failure counted, and it runs again. The evidence is the machine's own record of its
+    sleep (engine/sleeps.py), read when the step ends; the attempt keeps none of its own."""
 
     async def test_a_session_lost_while_the_machine_slept_ends_interrupted_and_runs_again(self):
         run = await self.ran()
@@ -1108,6 +1119,43 @@ class SleptTimeoutTest(EngineCase):
         self.enterContext(mock.patch.object(flow_acts.FlowActivities, "_slept_through", then_asleep))
         run = await self.ran()
         self.assertEqual([(s.step, s.result, s.cause) for s in run.steps][0], ("look", "failed", runlog.WORLD))
+
+
+class SleptScriptStepTest(SleptCase):
+    """A script step whose `flow_exec` the server timed out (its beats stopped) takes the agent step's rule: the
+    machine slept through it, it ends `interrupted` and runs again; it did not, it is the world's failure and the
+    flow's rule runs it again. Never the run's end by the engine."""
+
+    flow = "hang-script"
+
+    @staticmethod
+    def own(word: dict) -> bool:
+        return str(word.get("what", "")).startswith("running ")  # what flow_exec says while its commands run
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        hang = f"test -e {self.base}/hung || {{ touch {self.base}/hung; sleep 60; }}"  # its first run outlasts the beats
+        self.commit({".factory/blocks/hang-script.toml": light(hang),
+                     ".factory/processes/hang-script.json": json.dumps({
+                         "name": "Hang script", "runs_in": ["engine"], "triggers": [{"manual": True}],
+                         "steps": [{"id": "look", "block": "repo:hang-script"}]})})
+
+    async def test_a_script_step_lost_while_the_machine_slept_runs_again(self):
+        run = await self.ran()
+        self.assertEqual(run.result, "ok")
+        self.assertEqual([(s.step, s.result) for s in run.steps], [("look", "interrupted"), ("look", "ok")])
+        self.assertEqual((run.failures("look"), run.caused("look", runlog.WORLD)), (0, 0))  # no failure of any class
+        slept = ops.run_slept(self.settings, run.id)
+        self.assertEqual(slept.step if slept else None, "look")
+
+    async def test_a_script_step_lost_with_no_sleep_is_the_worlds_failure_and_runs_again(self):
+        self.nap = None  # a hang: the machine stayed awake
+        run = await self.ran()
+        self.assertEqual(run.result, "ok")  # not ended by the engine
+        self.assertEqual([(s.step, s.result, s.cause) for s in run.steps],
+                         [("look", "failed", runlog.WORLD), ("look", "ok", "")])
+        self.assertEqual((run.failures("look"), run.caused("look", runlog.WORLD)), (0, 1))  # no try of the change
+        self.assertIsNone(ops.run_slept(self.settings, run.id))
 
 
 WATCHER = {"name": "Watcher", "runs_in": ["engine"], "coalesce": True,

@@ -279,10 +279,21 @@ class FlowWorkflow:
 
     async def _exec(self, this: FlowStepInput) -> FlowStepResult:
         self.reading = False  # the step takes up what woke it: its work is not what a face waits for
-        done: FlowStepResult = await workflow.execute_activity(
-            "flow_exec", this, result_type=FlowStepResult, retry_policy=STEP_RETRY,
-            cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-            summary="flow exec")
+        try:
+            done: FlowStepResult = await workflow.execute_activity(
+                "flow_exec", this, result_type=FlowStepResult, retry_policy=STEP_RETRY,
+                cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+                summary="flow exec")
+        except ActivityError as e:
+            if not (is_lost(e) and workflow.patched("script-step-lost")):
+                raise  # not a lost heartbeat, or a history from before: the run's outer handler, as it was
+            # a heartbeat that stopped: the machine may have slept through the step; as an agent step does, flow_end
+            # says (the machine's own record of its sleep) whether it ends interrupted (it runs again) or the world's
+            ended = await self._state("flow_end", this.model_copy(update={
+                "result": "failed", "problem": str(e.cause or e)[:500], "cause": WORLD, "lost": True,
+                "gave_up": workflow.now().isoformat(), "checked": True}), FlowStepResult)
+            assert isinstance(ended, FlowStepResult)
+            return ended
         return done
 
     async def _exec_until_done(self, this: FlowStepInput, code: bool, placed: bool) -> bool:
