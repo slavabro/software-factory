@@ -335,7 +335,7 @@ def ci_pipeline_page(settings: EngineSettings, name: str, gate: str, view: View,
     if slowest is not None and p.state.finished and len(view.checks()) > 1:
         said += f" The longest was {e(slowest.name)}, {duration(slowest.took(now))}."
     waits = [w for c in view.checks() if (w := c.waited(now)) is not None]
-    if waits and max(waits) >= ci_view.WAIT_SAID:
+    if waits and view.usual_wait is not None and view.usual_wait.outside(max(waits)):  # longer than it usually strays
         said += f" Jobs waited up to {duration(max(waits))} for a runner."
     body = lede(said) + stage_graph(view)
     for st in view.stages:
@@ -390,7 +390,7 @@ def checks_table(stage: Any, now: float) -> str:
                 else f'<div class="note">{e(usual)}</div>' if usual else "")
         waited = c.waited(now)
         wait = (f'<div class="note">{mark("approaching", "waited")} {duration(waited)} for a runner</div>'
-                if waited is not None and waited >= ci_view.WAIT_FLAGGED else "")
+                if waited is not None and c.waited_long(now) else "")
         one = c.variants[0].job if len(c.variants) == 1 else None
         name = link(one.url, c.name, external=True) if one is not None and one.url else e(c.name)
         rows.append([f"<strong>{name}</strong>" + (f'<div class="note">{e(c.proves)}</div>' if c.proves else ""),

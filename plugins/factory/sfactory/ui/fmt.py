@@ -8,9 +8,13 @@ Plain text: a page escapes what it puts around these (sfactory/ui/html.py).
 from __future__ import annotations
 
 import statistics
+from dataclasses import dataclass
 
 DASH = "—"
-SLOWER = 1.5  # a duration this many times its usual (and a minute more) is called out, with ▲ and the word
+# A figure is outside its usual when it lies past the upper quartile by this many times the spread between the quartiles
+# source: Tukey, Exploratory Data Analysis (1977), ch. 2: the inner fence, beyond which a value is "outside"
+FENCE = 1.5
+QUARTERS = 4  # source: a quartile is a quarter of the samples, so quartiles need four of them at least
 # The units a figure is written in.
 MINUTE = 60  # source: seconds in a minute
 HOUR = 60 * MINUTE  # minutes in an hour
@@ -124,15 +128,38 @@ def commit(sha: str | None) -> str:
     return sha[:7] if sha else DASH
 
 
-def usual(samples: list[float]) -> float | None:
-    """What a duration usually is: the median of earlier ones (none from fewer than three)."""
-    clean = [s for s in samples if s is not None and s >= 0]
-    return statistics.median(clean) if len(clean) >= 3 else None
+@dataclass(frozen=True)
+class Spread:
+    """What a figure usually is, from its own earlier samples: their quartiles and median, and how many there were. The
+    one definition of usual and of slow (a step's time, a CI check's, a runner's wait, a day's spend): no ratio, margin or
+    count chosen by hand, each figure judged against how much it strays on its own."""
+
+    low: float  # the lower quartile
+    median: float  # the usual
+    high: float  # the upper quartile
+    n: int  # the samples it rests on
+
+    @property
+    def fence(self) -> float:
+        """Past this a value is outside the samples' spread (FENCE, Tukey's)."""
+        return self.high + FENCE * (self.high - self.low)
+
+    def outside(self, value: float | None) -> bool:
+        return value is not None and value > self.fence
 
 
-def against(value: float | None, typical: float | None) -> tuple[str, bool]:
-    """(`usual 1 min 50 s`, whether the value is notably slower: SLOWER times its usual and a minute more)."""
-    if value is None or typical is None:
+def spread(samples: list[float | None] | list[float]) -> Spread | None:
+    """The samples' spread; None from fewer than four (a quartile is a quarter of them: four quarters need four), so a
+    page says there is no usual yet, never 0. A missing or negative figure is no sample."""
+    clean = sorted(float(s) for s in samples if s is not None and s >= 0)
+    if len(clean) < QUARTERS:
+        return None
+    low, _, high = statistics.quantiles(clean, n=4)
+    return Spread(low, statistics.median(clean), high, len(clean))
+
+
+def against(value: float | None, usual: Spread | None) -> tuple[str, bool]:
+    """(`usual 1 min 50 s`, whether the value is outside its usual spread: slower than the samples say it strays)."""
+    if value is None or usual is None:
         return "", False
-    slow = value >= typical * SLOWER and value - typical >= 60
-    return f"usual {duration(typical)}", slow
+    return f"usual {duration(usual.median)}", usual.outside(value)

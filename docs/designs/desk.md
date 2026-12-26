@@ -76,10 +76,10 @@ rotations, no filters by person.
 |---|---|---|
 | Is anything broken or waiting on me? | the finding (first sentence); **Waiting for you** (the oldest decisions, quick answers); **Needs you** (a repo that can't be read, a paused schedule, main's CI failing, a product down, a budget near or over) | Inbox, Projects, CI, Production, Costs |
 | Is the engine healthy? | the vitals' **Engine** (running, degraded or stopped, in a word and a shape); the **Engine** window: build, workers, newer code to deploy | Engine |
-| What ran in the last 24 h and how did it go? | the vitals' **Runs, last 24 h** against the 24 h before; **Runs per day** (14 days, what didn't finish hollow), then the latest | Runs |
-| What did it cost? | the vitals' **Spend today** against a usual day (the median of the last 14); **Spend per day**: 14 days as bars, budgets | Costs |
+| What ran in the last 24 h and how did it go? | the vitals' **Runs, last 24 h** against the 24 h before; **Runs per day** (the record's days, `retention_days`, what didn't finish hollow), then the latest | Runs |
+| What did it cost? | the vitals' **Spend today** against a usual day (the median of the days before today); **Spend per day**: the record's days as bars, budgets | Costs |
 | Where does each project stand? | **Projects**: one row each: main's CI, open factory PRs, production, schedules, backlog | CI, Production, Projects, Backlog |
-| Where does work wait? | **Flow of work**: backlog → running in flows → waiting for you → factory PRs → CI → release → production; each stage's count and its oldest item's age, the stage where work waited longest marked ◆; **Time per step**: where flow time went in 14 days | Backlog, Runs, Inbox, Projects, CI, Production |
+| Where does work wait? | **Flow of work**: backlog → running in flows → waiting for you → factory PRs → CI → release → production; each stage's count and its oldest item's age, the stage where work waited longest marked ◆; **Time per step**: where flow time went in the record's days | Backlog, Runs, Inbox, Projects, CI, Production |
 | How many of each are there? | **Projects**: a count line (projects, products and how many are healthy, flows, tasks, PRs), one row per project with its counts, and a totals row | Projects |
 | What's next? | **Coming up**: the next scheduled runs and what is paused; each project's open and waiting tasks (in Projects) | Projects, Backlog |
 
@@ -106,7 +106,7 @@ Flow of work › (one rail; each stage opens its page)
 │                                                │ │   Engine code: [Deploy…]        │
 │                                                │ │ Coming up: the next 5 runs      │
 └────────────────────────────────────────────────┘ └─────────────────────────────────┘
-Trends, last 14 days (small multiples, each with its finding):
+Trends, the days the record keeps (small multiples, each with its finding):
   Runs per day ›        │ Spend per day ›      │ CI minutes per run › │ Time per step ›
   ▁▃▂▅▁ ■ finished      │ ▂▃▂▆█ today darkest  │ ▃▂▇▃ □ waited ■ ran  │ review ████ 62%
         □ didn't finish │                      │                      │ apply  █ 9%
@@ -128,8 +128,11 @@ Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ide
   (Waiting for you: a run at a decision or held is counted there, not in Running), the factory's open PRs (`gh`), each project's CI snapshot (sfactory/ci: queued jobs,
   how long each has waited, stuck jobs, runners free), delivery's decision for each environment (engine/delivery.py:
   ships, waits, rolling, held), each product's health (Production). On a phone the rail stacks, ↓ between stages.
-- **A step is slow** when the run has been in it more than twice its usual (the median of that step's finished
-  attempts in 14 days, from three or more); the Running stage names the slowest open step and its usual.
+- **A step is slow** when the run has been in it longer than its finished attempts stray (sfactory/ui/fmt.py `spread`:
+  past the upper quartile by 1.5 times the spread between the quartiles, Tukey's fence), over the days the record
+  keeps (`retention_days`), from four or more; its usual is their median. The Running stage names the slowest open
+  step and its usual. The same definition says what is slow on a report's timeline and on a CI run, and which wait
+  for a runner is long.
 - **Runs are counted one way** on every page (`pages.run_outcome`, beside the result marks): finished (ok, approved),
   didn't finish (failed, stopped, rejected, interrupted, no answer, its cost cap), didn't start (refused at its start)
   and still open.
@@ -137,8 +140,8 @@ Windows: Engine › │ Machines › │ Not built yet: Incidents (#135) │ Ide
   day chart labelled with today's value and the peak, its days the engine's (`time_zone`): runs per day (finished
   or open solid, didn't finish hollow, didn't start dashed: shapes, not colours), spend per day (today darkest), CI
   minutes per run across projects (the newest 20: the wait for a runner hollow, the run solid), and time per step
-  (a sorted bar per step: the share of flow time in 14 days, with its runs and usual). A chart drawn from fewer than
-  three points says how few instead of a line.
+  (a sorted bar per step: the share of flow time in the record's days, with how many runs it rests on). A chart
+  draws whatever ran and says how many; with no usual yet, its fact says so.
 - **Quick actions** are a card in the side column: the one boxed part of the page, because it is the one part you
   act from rather than read.
 - **Projects** opens with a count line and ends with a totals row, so "how many" is answered for the whole system and

@@ -14,7 +14,7 @@ world_pause_seconds = 60  # how long a step the outside world failed waits befor
 stop_grace = 30           # seconds stopped work (an agent session, a setup command) gets to save before it is killed
 env_build_minutes = 30    # how long a shared environment's build ([worktree.env.*] build) may run before it is stopped
 retention_days = 30       # how long Temporal keeps a closed run's history (the namespace's retention): how far back
-                          # a read of it (a flow's trigger figure) can look
+                          # a read of it looks (a flow's trigger figure; what a step, a check or a day usually takes)
 join_minutes = 15         # how long a fleet join code works, unused (it ends once used, or when a newer one is made)
 heartbeat_timeout_seconds = 180  # how long a running step's worker may go unheard before Temporal takes it as lost
                           # (factory_runtime/temporal/liveness.py): the one bound on any activity. A step itself takes what it takes.
@@ -140,10 +140,7 @@ class EngineSettings:
     world_pause_seconds: int = 60
     stop_grace: int = install.Shared.stop_grace  # seconds stopped work gets to save before it is killed (runner)
     env_build_minutes: int = install.Shared.env_build_minutes  # a shared environment's build's bound (envcache)
-    # how long Temporal keeps a closed workflow's history, the namespace's retention (ops.ensure_namespace sets it),
-    # and so how far back a reader of history may look; 30 days is what the namespace kept before it was a setting
-    # chosen: how long Temporal keeps what it ran is the operator's policy, its disk against how far back it reads
-    retention_days: int = 30
+    retention_days: int = install.Shared.retention_days  # how far back Temporal, and every reader of history, keeps
     # the one liveness bound: how long anything waited on may go unheard (a worker, the engine, a browser) before it is
     # taken as gone (sfactory/engine.py Shared, factory_runtime/temporal/liveness.py)
     heartbeat_timeout_seconds: int = install.Shared.heartbeat_timeout_seconds

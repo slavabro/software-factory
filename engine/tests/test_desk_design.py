@@ -407,7 +407,7 @@ class DesignPageTest(DeskOf):
         """#450 test 29: `/design` holds every state of the flow figures the Looks name, and their links answer it."""
         body = main_of(self.page("/design"))
         for words in ("Moved 50% of the way", "Target reached", "Not moved", "Moved the other way", "No figure yet",
-                      "#46 Speed up review: figure.metric is one of", "Only 2 runs finished", "2 runs", "2 answers",
+                      "#46 Speed up review: figure.metric is one of", "of the time spent in steps over 3 runs", "2 runs", "2 answers",
                       "no reason recorded", "This step has not run", "Answers Approved 20", "Listed:",
                       "4 h 10 min median time · 43% finished · 37% sent back", "Settings that move these"):
             self.assertIn(words, " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body)).split()))

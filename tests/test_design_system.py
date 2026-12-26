@@ -649,6 +649,19 @@ class DesignSystemTest(unittest.TestCase):
         # the second unit only while the first is one digit
         self.assertEqual([fmt.duration(s) for s in (118, 599, 600, 7500)], ["1 min 58 s", "9 min 59 s", "10 min", "2 h 05 min"])
 
+    def test_usual_is_the_median_and_slow_is_outside_the_samples_own_spread(self):
+        self.assertIsNone(fmt.spread([10, 20, 30]))  # no quarters from fewer than four: no usual yet, never 0
+        self.assertIsNone(fmt.spread([10, None, 20, -1, 30]))  # a missing or negative time is no sample
+        steady = fmt.spread([100, 101, 99, 100, 102, 98])
+        noisy = fmt.spread([60, 100, 140, 80, 120, 100])
+        assert steady is not None and noisy is not None
+        self.assertEqual((steady.median, steady.n), (100, 6))
+        # the same 110 is slow for a step that never strays and usual for one that often does: no ratio, no margin
+        self.assertEqual([fmt.against(110, steady), fmt.against(110, noisy)],
+                         [("usual 1 min 40 s", True), ("usual 1 min 40 s", False)])
+        self.assertTrue(noisy.outside(noisy.fence + 1) and not noisy.outside(noisy.fence))
+        self.assertEqual([fmt.against(None, steady), fmt.against(110, None)], [("", False), ("", False)])
+
     def test_counts_read_to_three_figures_and_sizes_in_their_binary_units(self):
         self.assertEqual([fmt.figures(v) for v in (1.234, 12.34, 123.4, 0.5)], ["1.23", "12.3", "123", "0.50"])
         self.assertEqual([fmt.tokens(n) for n in (950, 1234, 12_340, 123_400, 2_500_000)],

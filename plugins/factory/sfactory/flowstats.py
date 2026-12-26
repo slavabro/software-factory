@@ -19,7 +19,6 @@ from typing import Any, NamedTuple
 
 from . import causes, runlog
 
-MIN_RUNS = 3  # fewer runs than this back a figure: it says how few, and the finding does not name a step
 KINDS = ("agent", "script", "human", "flow")  # sdlc.KINDS, the step kinds of flow.plan (the contract test checks they agree)
 SENT_BACK = "changes"  # a person's answer that sends the work back
 ANSWERS = ("approved", "changes", "rejected")
@@ -212,9 +211,8 @@ class Finding:
 
 
 def finding(times: FlowTimes, kinds: Mapping[str, str]) -> Finding | None:
-    """None below `MIN_RUNS` finished runs (the page says how few) or with no time recorded."""
-    if times.finished < MIN_RUNS:
-        return None
+    """None with no step time recorded; else the step with the most, from however many runs (`runs`: the page says
+    how many it rests on)."""
     spent = {k: sum(s.seconds for s in (*t.took, *t.waits)) for k, t in times.steps.items()}
     total = sum(spent.values())
     if total <= 0:
