@@ -68,9 +68,9 @@ No new test file: a one-line config reference; the existing `sdlc check` is the 
 
 ## Acceptance Criteria
 
-- [ ] `.factory/processes/upgrade.json` holds only `name`, `description` and `extends: factory:upgrade`.
-- [ ] `factory sdlc check` prints no warning for `upgrade.json`.
-- [ ] The resolved flow's first trigger is the weekly schedule, so `flow-upgrade-0` still names it.
+- [x] `.factory/processes/upgrade.json` holds only `name`, `description` and `extends: factory:upgrade`.
+- [x] `factory sdlc check` prints no warning for `upgrade.json`.
+- [x] The resolved flow's first trigger is the weekly schedule, so `flow-upgrade-0` still names it.
 
 ## Open Questions
 
