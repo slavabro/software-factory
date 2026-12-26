@@ -26,10 +26,8 @@ from __future__ import annotations
 import json
 import os
 import re
-import select
 import signal
 import subprocess
-import sys
 import time
 from dataclasses import asdict, dataclass
 from datetime import timedelta
@@ -161,28 +159,8 @@ def _gone(pid: int, started: str) -> bool:
 
 
 def _exits(p: Proc, within: float) -> bool:
-    """Whether `p` is gone, once the OS says it exited (a pidfd on Linux, kqueue's exit note on macOS and the BSDs) or
-    `within` seconds pass first; never a look on a timer."""
-    if _gone(p.pid, p.started):
-        return True
-    try:
-        if sys.platform == "linux":
-            fd = os.pidfd_open(p.pid)
-            try:
-                exited = bool(select.select([fd], [], [], within)[0])
-            finally:
-                os.close(fd)
-        else:
-            kq = select.kqueue()
-            try:
-                exited = bool(kq.control([select.kevent(
-                    p.pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
-                    fflags=select.KQ_NOTE_EXIT)], 1, within))
-            finally:
-                kq.close()
-    except ProcessLookupError:  # it exited between the look and the watch
-        return True
-    return exited or _gone(p.pid, p.started)  # exited: gone, even before whoever reaps it has
+    """Whether `p` is gone, once the OS says it exited (host.wait_exit) or `within` seconds pass first."""
+    return _gone(p.pid, p.started) or host.wait_exit(p.pid, within) or _gone(p.pid, p.started)
 
 
 def stop(p: Proc) -> bool:

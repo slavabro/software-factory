@@ -176,13 +176,37 @@ class LibprocReader(unittest.TestCase):
         self.assertEqual(ctypes.sizeof(host._BsdInfo), 136)
 
 
+class ExitWatch(unittest.TestCase):
+    """The OS's own notice of a process's exit, against a real child; CI runs it on macOS and on Linux."""
+
+    def test_an_exit_is_seen_when_it_happens_and_a_running_process_is_not_taken_for_gone(self):
+        child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.readline()"], stdin=subprocess.PIPE)
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        self.assertFalse(host.wait_exit(child.pid, 0))  # running: not exited, and no wait asked for
+        assert child.stdin is not None
+        child.stdin.close()  # it exits now
+        self.assertTrue(host.wait_exit(child.pid, 600))  # the bound only stops a hang: the exit ends the wait
+        self.assertEqual(child.wait(), 0)
+
+    def test_a_pid_with_no_process_has_exited(self):
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()  # reaped: the pid names no process
+        self.assertTrue(host.wait_exit(child.pid, 0))
+
+
 class Platforms(unittest.TestCase):
     def test_an_os_with_no_reader_is_named_and_there_is_no_second_path(self):
         with mock.patch.object(host, "PLATFORM", "plan9"):
             with self.assertRaisesRegex(host.HostError, "no process reader for plan9"):
                 host.process_table()
 
+    def test_an_os_with_no_exit_watcher_is_named(self):
+        with mock.patch.object(host, "PLATFORM", "plan9"):
+            with self.assertRaisesRegex(host.HostError, "no exit watcher for plan9"):
+                host.wait_exit(os.getpid(), 0)
+
     def test_each_os_has_a_reader_that_builds(self):
+        self.assertEqual(sorted(host.EXIT_WATCHERS), sorted(host.PROCESS_READERS))
         self.assertEqual(sorted(host.PROCESS_READERS), ["darwin", "linux"])
         self.assertIsInstance(host.PROCESS_READERS["linux"](), host.ProcFs)
 
