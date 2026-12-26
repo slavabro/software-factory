@@ -7,15 +7,15 @@
 "Red checks run again once before they count" remembers the rerun only in `checks-asked.json` in a flow step's output
 folder. By hand (`factory pr checks N`, no output folder) nothing is remembered, so every call to a red head asks for
 another rerun: PR #400's Tests run was rerun 9 times in 90 minutes. The fact is the CI system's own: a run that was
-rerun is on attempt 2 or more. The forge now answers "was this head's failure already run again", and the rule reads
-that first, the same in a flow run and by hand.
+rerun is on attempt 2 or more. The forge now answers "was this head's failure already run again, and after what", and
+the rule reads that first, the same in a flow run and by hand.
 
 ## Files to Create/Modify
 
 | # | File | Action | Description |
 |---|------|--------|-------------|
-| 1 | `plugins/factory/sfactory/merge/forge.py` | Modify | Port: `reran(head)`, whether CI already ran a run of the head again |
-| 2 | `plugins/factory/sfactory/merge/github.py` | Modify | `reran` from `gh run list --commit HEAD --json attempt` |
+| 1 | `plugins/factory/sfactory/merge/forge.py` | Modify | Port: `reran(head)`, how each run of the head CI already ran again had ended |
+| 2 | `plugins/factory/sfactory/merge/github.py` | Modify | `reran` from `gh run list --commit HEAD --json attempt` and `gh run view ID --attempt N` |
 | 3 | `plugins/factory/sfactory/merge/checks.py` | Modify | Read the re-run from the forge; the file keeps only the wait for it to show |
 | 4 | `tests/test_merge.py` | Modify | FakeForge `reran`; CLI path (`out=None`) twice on a red head reruns once; a GitHub forge test |
 
@@ -25,11 +25,14 @@ that first, the same in a flow run and by hand.
 record of "asked once" is: any run of the head with `attempt > 1`. It outlives the process, the worker and the output
 folder, and also counts a rerun a person pressed in the GitHub page (right: that head has had its second chance).
 
-`check_once`, red or world-ended branch: `red`/`world` already asked = file mark **or** `forge.reran(head)`.
-The file stays for what the forge cannot say: `since` (a rerun was asked, and the checks shown are still the run
-before it), which only matters between reads of one waiting step. `red` and `world` counters are dropped from the
-file; the world rule uses `forge.reran` too (one rerun per head, either kind, as today: a world rerun then a red
-failure counts, because the second rerun would still be on attempt 2+).
+`check_once`, red or world-ended branch: each kind keeps its own once, as on main (a `world` mark and a `red`
+counter). The kind is the CI system's too: `reran` returns how each attempt it ran again had ended (`gh run view ID
+--attempt N --json conclusion` for N below the run's attempt). The world already had its re-run when that set holds a
+world conclusion (`WORLD_CONCLUSIONS`); red already had its re-run when it holds a code one (`FAILED_CONCLUSIONS`
+less those). So a world rerun then a flaky red gets the red's re-run, and a red rerun then a lost runner gets the
+world's. The file stays for what the forge cannot say: `since` (a rerun was asked, and the checks shown are still the
+run before it), which only matters between reads of one waiting step. `red` and `world` counters are dropped from the
+file.
 
 Known small window: by hand, a call between the rerun request and the new run showing sees the old red with
 `reran` true and reports red. Closed by treating a run still `queued`/`in_progress` as not read: `reran` is
@@ -41,26 +44,30 @@ rollup is read in the same call as `gh pr view`, which lags the rerun by seconds
 | Decision | Choice | Rationale |
 |---|---|---|
 | Where the fact lives | The forge (`run_attempt`) | The CI system's record, not ours; rule 10 (state before a chosen value) |
-| Return type | `reran(head) -> bool \| None`: True ran again and finished, False never, None a rerun still going | Closes the lag window without a file |
+| Return type | `reran(head) -> frozenset[str] \| None`: the conclusions of the attempts CI ran again (empty: never), None a rerun still going | Closes the lag window without a file; keeps the world's once and red's once apart |
 | The file | Keeps only `since` | A flow step's wait between reads; nothing else needs it |
 | Unreadable | `ForgeError` → exit 75, as any forge read | Never guess a rerun |
 
 ```python
 # plugins/factory/sfactory/merge/forge.py  (add after rerun_failed)
-    def reran(self, head: str) -> bool | None:
-        """Whether CI already ran a run of `head` again (a run on its second attempt or more): True when every such
-        run has finished, None while one still goes, False when none was. Raises ForgeError."""
+    def reran(self, head: str) -> frozenset[str] | None:
+        """How each run of `head` CI already ran again had ended before it was (a run on its second attempt or more:
+        the earlier attempts' conclusions, `failure` or the world's `cancelled`, say): empty when none was run again,
+        None while a re-run still goes. Raises ForgeError."""
 ```
 
 ```python
 # plugins/factory/sfactory/merge/github.py  (add after rerun_failed)
-    def reran(self, head: str) -> bool | None:
+    def reran(self, head: str) -> frozenset[str] | None:
         runs = gh.every(lambda limit: self._run("run", "list", "--commit", head, "--limit", str(limit), "--json",
-                                                    "attempt,status") or [])
+                                                    "databaseId,attempt,status") or [])
         again = [r for r in runs or [] if int(r.get("attempt") or 1) > 1]
-        if not again:
-            return False
-        return None if any(r.get("status") != "completed" for r in again) else True
+        if any(r.get("status") != "completed" for r in again):
+            return None
+        ended = {str((self._run("run", "view", str(r["databaseId"]), "--attempt", str(n), "--json", "conclusion")
+                      or {}).get("conclusion") or "").lower()
+                 for r in again for n in range(1, int(r["attempt"]))}  # each attempt CI ran again: how it had ended
+        return frozenset(ended - {""})
 ```
 
 ```python
@@ -75,14 +82,14 @@ rollup is read in the same call as `gh pr view`, which lags the rerun by seconds
     if seen.state in (State.WAIT, State.NONE):
         return None, pr.branch, pr.url
     try:
-        again = forge.reran(seen.head)  # the CI system's own record: a rerun is on attempt 2 or more
+        ended = forge.reran(seen.head)  # the CI system's own record: how each attempt it ran again had ended
     except ForgeError as e:
         say(f"NOT KNOWN #{number}: the forge could not be read ({e}) (exit {TEMPFAIL}: run it again)")
         return TEMPFAIL, pr.branch, pr.url
-    if again is None:
+    if ended is None:
         return None, pr.branch, pr.url  # a re-run goes: the next CI run to finish is the word
     if seen.state is State.WORLD:
-        if again:
+        if ended & WORLD_CONCLUSIONS:  # its one re-run for what the world ended was had
             say(f"NOT KNOWN #{number}: the world, not the code, ended a CI job again (exit {TEMPFAIL}: run it again)")
             return TEMPFAIL, pr.branch, pr.url
         say(f"CI: the world ended a job, not the code: re-running {short(seen.head)}")
@@ -96,7 +103,7 @@ rollup is read in the same call as `gh pr view`, which lags the rerun by seconds
         _ask(out, asked, seen.head, since=newest_failed(pr.checks))
         return None, pr.branch, pr.url
     answer = hold(seen.head)
-    if answer is None and not again:  # once: red checks that fail on their own re-run count
+    if answer is None and not ended & (FAILED_CONCLUSIONS - WORLD_CONCLUSIONS):  # once: red on their own re-run counts
         try:
             taken = forge.rerun_failed(seen.head)
         except ForgeError:
@@ -108,8 +115,9 @@ rollup is read in the same call as `gh pr view`, which lags the rerun by seconds
 ```
 
 The docstring line "the re-run asked for on each head is kept in `out` between reads, and counts once a failure newer than it
-shows" becomes "whether a head was re-run is the CI system's record (`forge.reran`); `out` keeps only that a re-run
-asked for has not shown yet". The module docstring is unchanged.
+shows" becomes "a job the world ended has its own one re-run. Whether a head was re-run, and for which kind, is the
+CI system's record (`forge.reran`: how the attempts it ran again had ended); `out` keeps only that a re-run asked for
+has not shown yet". The module docstring is unchanged.
 
 ## Principles
 
@@ -140,8 +148,9 @@ asked for has not shown yet". The module docstring is unchanged.
 |---|------|------|------|-------------|
 | 1 | CLI path twice on a red head reruns once | `tests/test_merge.py` | unit | `out=None`; FakeForge whose `reran` turns True after `rerun_failed` is called; two calls: one `rerun-failed`, second exits 1 |
 | 2 | A rerun still going waits | `tests/test_merge.py` | unit | `reran` None → `check_once` returns None, no rerun asked |
-| 3 | `reran` reads attempts | `tests/test_merge.py` | unit | GitHubForge with a runner returning `attempt` 1, 2 completed/in_progress |
+| 3 | `reran` reads attempts | `tests/test_merge.py` | unit | GitHubForge with a runner returning `attempt` 1, 3 completed/in_progress and each earlier attempt's conclusion |
 | 4 | Existing flow-step tests | `tests/test_merge.py` | unit | FakeForge `reran` mirrors its `calls`, so current CLI/Checks tests hold |
+| 5 | Each kind has its own once | `tests/test_merge.py` | unit | World re-run had, then red: `rerun-failed` asked; red re-run had, then world-ended: `rerun` asked; both had: red exits 1, world 75, none asked |
 
 Reuse `FakeForge`, `run_checks`, `pr`, `ok`.
 
@@ -162,4 +171,7 @@ Reuse `FakeForge`, `run_checks`, `pr`, `ok`.
 ## Open Questions
 
 - [ ] A rerun a person pressed in the GitHub page also uses up the one automatic rerun. Recommended: keep it, because the head has had its second chance and the CI system says so.
+- [x] The review found the first build shared one once between the world's re-run and red's, which is not as on main.
+  Recommended and built: keep each kind's own once, the kind read from how the attempt CI ran again had ended (`gh run
+  view ID --attempt N --json conclusion`); `reran` returns those conclusions instead of a bool. Test 5 proves it.
 - [x] `gh run list` `attempt` field availability. Recommended: confirm on the installed `gh` in build; if absent, use `gh api repos/.../actions/runs?head_sha=` `run_attempt` inside `reran`, the port unchanged.

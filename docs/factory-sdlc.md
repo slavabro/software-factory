@@ -1184,8 +1184,9 @@ step (on the Desk, or with `patch.skip`).
   (`factory:ci-checks`, `factory pr checks`). Red checks go back to the build with the failed jobs' log at the end of
   the step's output, once for each cause (`on_fail`); the same red again asks you on the step. A
   job the world ended is re-run once, then the step exits 75 and runs again, never the work before it; red checks run
-  again once first (the CI system's own record says it was, a run on attempt 2 or more, so by hand and in a flow
-  alike), and count when they fail on their own re-run. Until CI has a verdict the step waits for the next
+  again once first, and count when they fail on their own re-run. Each kind has its own once, read from the CI
+  system's own record (a run on attempt 2 or more, and how the attempt it ran again had ended), so by hand and in a flow
+  alike. Until CI has a verdict the step waits for the next
   CI run on the branch to finish (`ci.branch_*`, heard on the pull request's own event stream within seconds, the event
   reader's poll the net), or for the pull request to close, holding no run place and no machine. In the build's flows
   every step that writes the work comes before the review and the checks, and a resolved conflict goes through both

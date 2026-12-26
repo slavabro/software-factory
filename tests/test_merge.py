@@ -27,6 +27,7 @@ from sfactory.causes import TEMPFAIL  # noqa: E402
 from sfactory.merge.model import BaseCi, Check, PullRequest, Verdict  # noqa: E402
 
 HEAD = "a" * 40
+RED_RERUN, WORLD_RERUN = frozenset({"failure"}), frozenset({"cancelled"})  # CI ran it again after the code, the world
 NOW = 2_000_000_000.0
 BODY = "## Review gate\n\nReviewed it.\n\n**Blocking:** none\n"
 CODE, DOCS = ("src/x.py", "docs/notes.md"), ("docs/notes.md", "README.md")
@@ -130,9 +131,10 @@ class CancelledTests(unittest.TestCase):
 
 class FakeForge:
     """A forge that answers from a script: each read takes the next pull request (the last repeats). `reran`: CI's
-    record that the head was already run again (a run on attempt 2), as a forge read afresh after a re-run sees it."""
+    record of how the attempts it already ran again had ended (RED_RERUN, WORLD_RERUN), as a forge read afresh after a
+    re-run sees it; the re-runs this forge took are added to it."""
 
-    def __init__(self, *states, files=CODE, base_ci=BaseCi(False), rerun=True, reran=False):
+    def __init__(self, *states, files=CODE, base_ci=BaseCi(False), rerun=True, reran=frozenset()):
         self.states, self.files_, self.base_ci_ = list(states), files, base_ci
         self.rerun, self.reran_, self.calls, self.current = rerun, reran, [], states[0]
 
@@ -162,9 +164,10 @@ class FakeForge:
     def reran(self, head):
         if isinstance(self.reran_, Exception):
             raise self.reran_
-        if self.reran_ is not False:  # True: run again and finished; None: a re-run still goes
-            return self.reran_
-        return self.rerun and any(c in ("rerun", "rerun-failed") for c in self.calls)  # one it took, on this head
+        if self.reran_ is None:  # a re-run still goes
+            return None
+        took = {"rerun": "cancelled", "rerun-failed": "failure"}  # how what it ran again had ended
+        return frozenset(self.reran_) | {took[c] for c in self.calls if c in took and self.rerun}
 
 
 class CliTests(unittest.TestCase):
@@ -198,10 +201,10 @@ class CliTests(unittest.TestCase):
             self.assertEqual(self.run_cli(FakeForge(pr()), "checks", "7")[0], 0)
             self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], TEMPFAIL)  # its one re-run asked: not yet
             code, text = self.run_cli(FakeForge(replace(red, checks=(ok("Tests"), Check("CI OK", True, "failure", "t2"))),
-                                                reran=True), "checks", "7")
+                                                reran=RED_RERUN), "checks", "7")
             self.assertEqual((code, text.rstrip().endswith("the log of aaaaaaa")), (1, True))  # red again: it counts
             self.assertEqual(self.run_cli(FakeForge(cancelled), "checks", "7")[0], TEMPFAIL)
-            self.assertEqual(self.run_cli(FakeForge(again, reran=True), "checks", "7")[0], TEMPFAIL)
+            self.assertEqual(self.run_cli(FakeForge(again, reran=WORLD_RERUN), "checks", "7")[0], TEMPFAIL)
 
     def test_a_merged_pull_request_is_the_goal_the_step_hands_it_to_the_landing(self):
         # merged by a person: never red, never back to the build; the step says `merged`, which its flow routes on
@@ -235,7 +238,7 @@ class CliTests(unittest.TestCase):
             red, again = (pr(checks=(Check("Tests", True, "failure", at),)) for at in ("t1", "t2"))
             (out / "checks.md").unlink()
             self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], TEMPFAIL)  # its re-run asked: not yet
-            self.assertEqual(self.run_cli(FakeForge(again, reran=True), "checks", "7")[0], 1)
+            self.assertEqual(self.run_cli(FakeForge(again, reran=RED_RERUN), "checks", "7")[0], 1)
             self.assertFalse((out / "checks.md").exists())  # only a pass is kept: red goes back to the build
 
     def test_red_checks_name_the_head_they_failed_on_as_a_fact_for_the_steps_cause(self):
@@ -244,7 +247,7 @@ class CliTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {"FACTORY_OUT": str(self.repo / "out"), "FACTORY_RESULT": str(result)}):
             self.assertEqual(self.run_cli(FakeForge(red), "checks", "7")[0], 0)  # its re-run asked: the step waits
             self.assertNotIn("facts", json.loads(result.read_text()))
-            self.assertEqual(self.run_cli(FakeForge(again, reran=True), "checks", "7")[0], 1)
+            self.assertEqual(self.run_cli(FakeForge(again, reran=RED_RERUN), "checks", "7")[0], 1)
         self.assertEqual(json.loads(result.read_text())["facts"], {"head": HEAD})
 
 
@@ -308,6 +311,18 @@ class ChecksTests(unittest.TestCase):
         self.assertEqual((run_checks(forge)[0], forge.calls), (None, []))
         forge = FakeForge(red, reran=ForgeError("offline"))  # never a guessed answer
         self.assertEqual((run_checks(forge)[0], forge.calls), (TEMPFAIL, []))
+
+    def test_a_job_the_world_ended_and_red_checks_each_have_their_own_one_re_run(self):
+        red = pr(checks=(Check("Tests", True, "failure", "t2"), Check("CI OK", True, "failure", "t2")))
+        cancelled = pr(checks=(Check("Lint", True, "cancelled", "t2"), ok("Tests"), Check("CI OK", True, "failure", "t2")))
+        forge = FakeForge(red, reran=WORLD_RERUN)  # the world's re-run had, then a flaky test: the red gets its own
+        self.assertEqual((run_checks(forge, reads=1)[0], forge.calls), (None, ["rerun-failed"]))
+        forge = FakeForge(cancelled, reran=RED_RERUN)  # red's re-run had, then a runner lost: the world gets its own
+        self.assertEqual((run_checks(forge, reads=1)[0], forge.calls), (None, ["rerun"]))
+        for state, ended in ((red, RED_RERUN | WORLD_RERUN), (cancelled, RED_RERUN | WORLD_RERUN)):
+            forge = FakeForge(state, reran=ended)  # each had its one: red counts, the world's says run it again
+            with self.subTest(state=state.checks[0].conclusion):
+                self.assertEqual((run_checks(forge)[0], forge.calls), (1 if state is red else TEMPFAIL, []))
 
     def test_red_checks_hand_back_the_failed_jobs_log_and_exit_1(self):
         red = pr(checks=(Check("Tests", True, "failure"), Check("CI OK", True, "failure")))
@@ -651,15 +666,18 @@ class GitHubTests(unittest.TestCase):
         self.assertTrue(forge.rerun_failed(HEAD))
         self.assertEqual([c[3] for c in runner.calls if "rerun" in c], ["1", "2"])
 
-    def test_whether_a_head_was_re_run_is_read_from_its_runs_attempts(self):
-        first = {"attempt": 1, "status": "completed"}
-        for runs, reran in (([first], False), ([], False),
-                            ([first, {"attempt": 2, "status": "completed"}], True),
-                            ([first, {"attempt": 2, "status": "in_progress"}], None)):  # a re-run goes: not read yet
-            forge, runner = self.forge({("gh", "run", "list"): (0, runs)})
+    def test_whether_a_head_was_re_run_and_after_what_is_read_from_its_runs_attempts(self):
+        first = {"databaseId": 1, "attempt": 1, "status": "completed"}
+        third = {"databaseId": 2, "attempt": 3, "status": "completed"}
+        for runs, ended in (([first], frozenset()), ([], frozenset()),
+                            ([first, third], frozenset({"cancelled", "failure"})),
+                            ([first, {**third, "status": "in_progress"}], None)):  # a re-run goes: not read yet
+            forge, runner = self.forge({("gh", "run", "list"): (0, runs),
+                                        ("gh", "run", "view", "2", "--attempt", "1"): (0, {"conclusion": "cancelled"}),
+                                        ("gh", "run", "view", "2", "--attempt", "2"): (0, {"conclusion": "failure"})})
             with self.subTest(runs=runs):
-                self.assertIs(forge.reran(HEAD), reran)
-                self.assertIn("attempt,status", runner.calls[0])
+                self.assertEqual(forge.reran(HEAD), ended)
+                self.assertIn("databaseId,attempt,status", runner.calls[0])
         with self.assertRaises(ForgeError):
             self.forge({})[0].reran(HEAD)
 

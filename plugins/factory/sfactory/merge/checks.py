@@ -22,7 +22,7 @@ from pathlib import Path
 from ..causes import TEMPFAIL
 from .decide import Policy, ci_words, gate_green, short, standing, world_failed
 from .forge import Forge, ForgeError
-from .model import FAILED_CONCLUSIONS, MERGED, Check, PullRequest
+from .model import FAILED_CONCLUSIONS, MERGED, WORLD_CONCLUSIONS, Check, PullRequest
 
 Say = Callable[[str], None]
 
@@ -128,8 +128,9 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
     run at all: docs-only (`[merge] docs_only`, the paths CI skips) passes, and a repo with no CI configured
     (`configured`, the CI system's own answer) passes unless a gate check is named that can never be green. Red
     checks run again once before they count, so one flaky test does not send the work back, and checks red on their
-    own re-run count; whether a head was re-run is the CI system's record (`forge.reran`); `out` keeps only that a
-    re-run asked for has not shown yet. Red, `failed_on(head)` is told the commit it failed on: the step's cause
+    own re-run count; a job the world ended has its own one re-run. Whether a head was re-run, and for which kind, is
+    the CI system's record (`forge.reran`: how the attempts it ran again had ended); `out` keeps only that a re-run
+    asked for has not shown yet. Red, `failed_on(head)` is told the commit it failed on: the step's cause
     names it."""
     try:
         pr = forge.pull_request(number)
@@ -170,14 +171,14 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
     if seen.state in (State.WAIT, State.NONE):
         return None, pr.branch, pr.url
     try:
-        again = forge.reran(seen.head)  # the CI system's own record: a rerun is on attempt 2 or more
+        ended = forge.reran(seen.head)  # the CI system's own record: how each attempt it ran again had ended
     except ForgeError as e:
         say(f"NOT KNOWN #{number}: the forge could not be read ({e}) (exit {TEMPFAIL}: run it again)")
         return TEMPFAIL, pr.branch, pr.url
-    if again is None:
+    if ended is None:
         return None, pr.branch, pr.url  # a re-run goes: the next CI run to finish is the word
     if seen.state is State.WORLD:
-        if again:
+        if ended & WORLD_CONCLUSIONS:  # its one re-run for what the world ended was had
             say(f"NOT KNOWN #{number}: the world, not the code, ended a CI job again (exit {TEMPFAIL}: run it again)")
             return TEMPFAIL, pr.branch, pr.url
         say(f"CI: the world ended a job, not the code: re-running {short(seen.head)}")
@@ -191,7 +192,7 @@ def check_once(forge: Forge, number: int, policy: Policy, say: Say, log: Callabl
         _ask(out, asked, seen.head, since=newest_failed(pr.checks))
         return None, pr.branch, pr.url
     answer = hold(seen.head)
-    if answer is None and not again:  # once: red checks that fail on their own re-run count
+    if answer is None and not ended & (FAILED_CONCLUSIONS - WORLD_CONCLUSIONS):  # once: red on their own re-run counts
         try:
             taken = forge.rerun_failed(seen.head)
         except ForgeError:

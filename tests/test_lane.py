@@ -84,7 +84,8 @@ class Forge:
         return True
 
     def reran(self, head):
-        return any(c[0] in ("rerun", "rerun-world") and c[1] == self.owner(head) for c in self.calls)
+        took = {"rerun": "failure", "rerun-world": "cancelled"}  # how what it ran again had ended
+        return frozenset(took[c[0]] for c in self.calls if c[0] in took and c[1] == self.owner(head))
 
     def labelled(self, label):
         return tuple(n for n, ls in sorted(self.labels.items()) if label in ls and self.prs[n].state == "OPEN")
