@@ -23,10 +23,11 @@ from factory_runtime.support.core.policy import ASK, AUTO, OFF, Policy
 from factory_runtime.support.core.signals import Kind, events, read, stamp
 from factory_runtime.support.testing import fakes
 from factory_runtime.support.testing.cases import (
-    HOUR, LAMP, MINUTE, NOW, PROJECT, RELIGHT, CaseLogCases, NotifierCases, OperatorCases, SupportCases, TicketCases,
+    LAMP, NOW, PROJECT, RELIGHT, CaseLogCases, NotifierCases, OperatorCases, SupportCases, TicketCases,
     signal)
 
 POLICY = Policy()
+MINUTE, HOUR = dt.timedelta(minutes=1), dt.timedelta(hours=1)  # the clock's units, against the policy's own
 
 
 def case(**over) -> model.Case:
