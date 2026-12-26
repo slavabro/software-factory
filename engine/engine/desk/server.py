@@ -1478,6 +1478,9 @@ class Desk:
             p = result.plan
             if p.action.startswith("flow."):
                 self.github.forget(ops.repo_root(settings, p.project))
+            where = result.destination  # what the action started: its page is where the person goes
+            if where is not None:
+                return pages.run_url_of(where["project"], where["flow"], where["run"])
             back = act_pages.act_back(p, f.get("back", ""))
             what = p.action_name + (f" {factory_targets.BY_KEY[p.target].display(p.subject)}" if p.subject else "")
             done = {"done": "act", "flow_name": p.flow_name, "what": what} | ({"asks": "1"} if p.spends else {})

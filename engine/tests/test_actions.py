@@ -22,7 +22,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment
 
 from engine import attributes
-from engine import actions, ops, tokens
+from engine import actions, api, ops, tokens
 from engine.activities import flows as flow_acts
 from engine.factory import config as factory_config, deploy_records, install, runlog, sdlc, stores
 from engine.models import EmitInput, FlowInput, FlowRef, FlowStepInput
@@ -470,6 +470,12 @@ class ConfirmTest(Base):
         acted = actions.Acted(plan=plan, workflow_id="w")
         self.assertEqual(desk.after("act", {"back": ""}, acted, settings),
                          "/projects?" + "done=act&flow_name=Tidy&what=Tidy")  # a `?`, not a bare `&`
+        run = actions.Acted(plan=plan, workflow_id="w", run="r1")  # a run it started: the Desk opens its page
+        self.assertEqual(desk.after("act", {"back": ""}, run, settings),
+                         f"/run?project={PROJECT.replace('/', '%2F')}&process=tidy&id=r1")
+        self.assertEqual(api.encode(run)["destination"],  # the API names it too; the CLI prints `run`
+                         {"kind": "run", "project": PROJECT, "flow": "tidy", "run": "r1"})
+        self.assertIsNone(api.encode(acted)["destination"])
         self.assertEqual(act_pages.with_query("/backlog?project=x#c", {"done": "act"}),
                          "/backlog?project=x&done=act")
 

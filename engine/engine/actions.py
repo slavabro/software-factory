@@ -92,6 +92,18 @@ class Plan:
 class Acted:
     plan: Plan
     workflow_id: str
+    run: str = ""  # the run it started, "" while the run log has not recorded it yet
+
+    @property
+    def destination(self) -> dict[str, str] | None:
+        """What a face opens next: the run it started (the Desk its page, the CLI its id), None while it has none."""
+        if not self.run:
+            return None
+        return {"kind": "run", "project": self.plan.project, "flow": self.plan.flow, "run": self.run}
+
+    def as_dict(self) -> dict[str, Any]:
+        """What the API returns: its fields, and where to go next (`destination`)."""
+        return {"plan": self.plan, "workflow_id": self.workflow_id, "run": self.run, "destination": self.destination}
 
 
 def _project(settings: EngineSettings, project_id: str) -> FlowRef:
@@ -264,7 +276,8 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
                    {"flow": checked.flow, "workflow": workflow_id, "given": checked.given})
     if refused := await flow_acts.started(client, workflow_id):
         raise ops.OpError(f"{checked.flow} did not start: {refused}")
-    return Acted(plan=checked, workflow_id=workflow_id)
+    made = await asyncio.to_thread(factory_runlog.of_workflow, workflow_id)
+    return Acted(plan=checked, workflow_id=workflow_id, run=made.id if made else "")
 
 
 @dataclass(frozen=True)
