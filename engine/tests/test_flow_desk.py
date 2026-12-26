@@ -907,11 +907,13 @@ class InboxRenderTest(unittest.TestCase):
         self.assertEqual(self.page(items[:1], chosen={"step_name": "Gone"}).count('class="queue-row"'), 1)
 
     def test_a_step_that_can_be_trusted_says_so_in_its_panel(self):
-        trusted = dict(self.item, asks="until-trusted", streak=10, trust_after=10)
+        trusted = dict(self.item, asks="until-trusted", streak=10)
         html = self.page([trusted], "demo-1.approve")
         self.assertIn("Approved as is 10 times in a row: it can stop asking", html)
         self.assertIn('name="f.trusted_since"', html)
-        self.assertIn("offers to stop asking after 10", self.page([dict(trusted, streak=3)], "demo-1.approve"))
+        few = self.page([dict(trusted, streak=3)], "demo-1.approve")  # the record says; the person decides, no count
+        self.assertIn("Approved as is 3 times in a row: it can stop asking", few)
+        self.assertIn('name="f.trusted_since"', few)
         lost = {"at": "2026-12-01T09:00:00+00:00", "reason": "run r-9 ended failed after this step approved itself",
                 "run": "r-9"}
         again = self.page([dict(trusted, streak=0, trust_lost=lost)], "demo-1.approve")

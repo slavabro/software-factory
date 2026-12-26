@@ -156,9 +156,7 @@ class Catalog:
     binds: list[str]
     gated_resources: list[str]
     person_acts: list[str]  # a step's word for what a person did themselves at the forge: it may stand for their yes
-    trust_after: int
     chain_depth: int
-    call_depth: int
     resources: dict[str, str]
     events: dict[str, str]
     defaults: dict[str, dict[str, Any]]
@@ -256,7 +254,7 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
     raw = _toml(path)
     lists = ("models", "asks", "executors", "human_outcomes", "binds", "gated_resources", "person_acts")
     tables = ("resources", "events", "roles")
-    ints = ("trust_after", "chain_depth", "call_depth")
+    ints = ("chain_depth",)
     known = set(lists) | set(tables) | set(ints) | {"defaults", "views", "review_sets", "actions", "cheap_model", "unattended", "windows"}
     if unknown := sorted(set(raw) - known):
         raise SdlcError(f"{path}: unknown keys {unknown}")
@@ -300,9 +298,8 @@ def load_catalog(directory: Path = FACTORY_DIR) -> Catalog:
         problems += [f"[actions.{aid}]: {p}" for p in action_problems(action)]
     catalog = Catalog(
         models=raw["models"], cheap_model=raw["cheap_model"], asks=raw["asks"], executors=raw["executors"], human_outcomes=raw["human_outcomes"], binds=raw["binds"],
-        gated_resources=raw["gated_resources"], person_acts=raw["person_acts"], trust_after=raw["trust_after"],
+        gated_resources=raw["gated_resources"], person_acts=raw["person_acts"],
         chain_depth=raw["chain_depth"],
-        call_depth=raw["call_depth"],
         resources=raw["resources"], events=raw["events"], defaults=defaults, views=views, review_sets=review_sets,
         actions=actions, unattended=str(raw.get("unattended", "")).strip(), roles=raw["roles"],
         windows={m: (w["context"], w["output"]) for m, w in windows.items()},

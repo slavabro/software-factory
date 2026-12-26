@@ -340,8 +340,8 @@ def _emit(ctx: Ctx, f: dict[str, str]) -> Any:
 
 def _fleet_code(ctx: Ctx, f: dict[str, str]) -> Any:
     code = tokens.join_code(ctx.settings)
-    ops.log_action(ctx.settings, ctx.who, "fleet-code", "a join code", None, f"valid {tokens.JOIN_MINUTES} min")
-    return {"code": code, "valid_minutes": tokens.JOIN_MINUTES,
+    ops.log_action(ctx.settings, ctx.who, "fleet-code", "a join code", None, f"valid {ctx.settings.join_minutes} min")
+    return {"code": code, "valid_minutes": ctx.settings.join_minutes,
             "command": f"factory fleet join {ctx.settings.desk_url} --as <its id> --code {code}"}
 
 
@@ -353,8 +353,8 @@ def join(settings: EngineSettings, sent: dict[str, Any]) -> Any:
     if not MACHINE_ID.fullmatch(machine):  # before the code is used up: a typo costs no code
         raise Refused(f"{machine!r} is not a fleet id: lowercase letters, digits and hyphens")
     if not tokens.redeem(settings, code):
-        raise Refused("that join code is not valid: it is used once and lasts "
-                      f"{tokens.JOIN_MINUTES} minutes (factory engine fleet code makes a new one)", 403, "forbidden")
+        raise Refused("that join code is not valid: it is used once, ends when a newer one is made, and lasts "
+                      f"{settings.join_minutes} minutes (factory engine fleet code makes a new one)", 403, "forbidden")
     try:
         joined = registry.join(settings, machine, label)
     except registry.RegistryError as e:
@@ -929,7 +929,7 @@ ACTIONS: dict[str, Action] = {a.name: a for a in (
            _saved(lambda ctx, f, c: backlog.settings_save(c, ctx.settings, _project(ctx, f), _settings_form(f),
                                                           who=ctx.who, person=ctx.person)),
            (P,), preview=_tasks_settings_preview, settings=("tasks.toml:*",)),
-    Action("fleet-code", "/machines/code", f"a one-time code a new machine joins with ({tokens.JOIN_MINUTES} min)",
+    Action("fleet-code", "/machines/code", "a one-time code a new machine joins with (engine.toml join_minutes)",
            _fleet_code, keeps_answer=False),
     Action("fleet-remove", "/machines/remove", "a machine leaves the fleet; its token stops working", _fleet_remove,
            (Field("machine", "the machine's fleet id"),),

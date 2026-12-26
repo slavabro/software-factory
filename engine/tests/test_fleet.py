@@ -121,6 +121,16 @@ class FleetTest(unittest.TestCase, Isolated, Served):
         with self.as_joiner(), mock.patch.object(agent.time, "sleep", side_effect=AssertionError("kept going")):
             self.assertEqual(agent.main(["agent"]), 0)
 
+    def test_a_join_code_ends_when_used_when_a_newer_one_is_made_or_past_its_setting(self):
+        first, second = tokens.join_code(self.settings), tokens.join_code(self.settings)
+        self.assertFalse(tokens.redeem(self.settings, first))  # one open code at a time: the newer ends it
+        self.assertTrue(tokens.redeem(self.settings, second))
+        self.assertFalse(tokens.redeem(self.settings, second))  # once
+        code = tokens.join_code(replace(self.settings, join_minutes=1))
+        with mock.patch.object(tokens.time, "time", return_value=time.time() + 61):
+            self.assertFalse(tokens.redeem(self.settings, code))
+        self.assertIn("join_minutes", settings_mod.KEYS)  # shown and changed with the engine's other settings
+
     def test_a_reporting_machine_reports_within_every_liveness_bound_so_it_never_reads_as_silent(self):
         class Slept(Exception):
             pass

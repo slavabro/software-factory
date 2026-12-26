@@ -175,8 +175,6 @@ def _call(project: Any, step: dict[str, Any], caller: Mapping[str, Any], stack: 
         return refuse("needs `flow`: the id of the flow it runs")
     if target in stack:
         return refuse(f"calls `{target}`, which leads back to itself ({' → '.join((*stack, target))})")
-    if len(stack) > project.catalog.call_depth:
-        return refuse(f"calls nest at most {project.catalog.call_depth} deep")
     child = called(project, target)
     if child is None:
         return refuse(f"no flow `{target}` here or in the factory's library")

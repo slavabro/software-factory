@@ -170,15 +170,13 @@ def settle(settings: EngineSettings, token: str, key: str, status: int, body: st
             con.execute("UPDATE done SET status = ?, body = ? WHERE token = ? AND key = ?", (status, body, token, key))
 
 
-JOIN_MINUTES = 15  # a join code works this long, once
-
-
 def join_code(settings: EngineSettings) -> str:
-    """A one-time code a new machine joins the fleet with (factory fleet join … --code), valid JOIN_MINUTES."""
+    """A one-time code a new machine joins the fleet with (factory fleet join … --code). It ends when it is used, when
+    a newer one is made (one open code at a time), or after engine.toml's `join_minutes`."""
     code = "-".join(secrets.token_hex(3) for _ in range(3))
     with _db(settings) as con:
-        con.execute("DELETE FROM codes WHERE expires < ?", (time.time(),))
-        con.execute("INSERT INTO codes VALUES (?, ?)", (_hash(code), time.time() + JOIN_MINUTES * 60))
+        con.execute("DELETE FROM codes")
+        con.execute("INSERT INTO codes VALUES (?, ?)", (_hash(code), time.time() + settings.join_minutes * 60))
     return code
 
 

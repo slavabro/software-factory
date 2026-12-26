@@ -64,7 +64,7 @@ and the Fleet page shows that from the places.
 not a file anyone edits:
 
 - **Joining:** on the new machine, `factory fleet join <control-plane URL> --as minipc --code <one-time code>`. The
-  code comes from the Fleet page or `factory engine fleet code`, lasts 15 minutes and is used once. Joining exchanges it for the
+  code comes from the Fleet page or `factory engine fleet code`, is used once, ends when a newer one is made, and lasts engine.toml's `join_minutes` (15) unused. Joining exchanges it for the
   machine's own token (scope `machine`, platform.md §3). The machine then reports what it observes about itself.
 - **Choosing:** the Fleet page, or `factory engine fleet set minipc --label "Home mini PC" --roles ci`, through the
   confirm page and the action log like every other action.

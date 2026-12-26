@@ -31,6 +31,7 @@ class LookSettings:
     serve: str = ""
     ready: str = "/"
     start_seconds: int = 60
+    # chosen: the widths the principal reads on, a laptop and a phone; a design names its own
     widths: tuple[int, ...] = (1280, 390)
     schemes: tuple[str, ...] = ("light", "dark")
     settle_ms: int = 700
