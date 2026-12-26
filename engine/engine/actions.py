@@ -20,6 +20,7 @@ from typing import Any
 from dataclasses import dataclass, field
 
 from temporalio.client import Client
+from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
 from engine import attachments, ops
@@ -260,24 +261,31 @@ async def act(client: Client, settings: EngineSettings, project_id: str, action:
     data = {**(extra or {}), "action": action, "target": target.key, **({target.data: subject} if subject else {}),
             **{k: v for k, v in given.items() if v}}
     images = [i.name for i in checked.inputs if i.type == attachments.KIND]
+    start = FlowInput(ref=ref.model_copy(update={"process": checked.flow}), target=target.key, subject=subject,
+                      who=who, person=person, trigger="manual", data=data, depth=depth)
+    run_key = key or workflow_key(checked)
+
+    async def forget() -> None:  # only where the run is known not to exist: its data lists these files
+        await asyncio.to_thread(attachments.forget, settings, given, images)
+
     try:
-        try:
-            workflow_id = await flow_acts.start_flow(
-                client, FlowInput(ref=ref.model_copy(update={"process": checked.flow}), target=target.key,
-                                  subject=subject, who=who, person=person, trigger="manual", data=data,
-                                  depth=depth),
-                key or workflow_key(checked), once=bool(key))
-        except RPCError as e:
-            if e.status == RPCStatusCode.ALREADY_EXISTS:
-                raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None
-            raise
-        ops.log_action(settings, who, ACTIONS_LOG, f"{project_id}/{action}" + (f"/{subject}" if subject else ""), None,
-                       {"flow": checked.flow, "workflow": workflow_id, "given": given})
-        if refused := await flow_acts.started(client, workflow_id):
-            raise ops.OpError(f"{checked.flow} did not start: {refused}")
-    except BaseException:
-        await asyncio.to_thread(attachments.forget, settings, given, images)  # the run never began: nothing keeps them
+        workflow_id = await flow_acts.start_flow(client, start, run_key, once=bool(key))
+    except (WorkflowAlreadyStartedError, RPCError) as e:
+        if isinstance(e, WorkflowAlreadyStartedError) or e.status == RPCStatusCode.ALREADY_EXISTS:
+            await forget()
+            raise ops.OpError(f"a run of {checked.flow} on {subject} is already starting") from None
+        if not await flow_acts.run_exists(client, start, run_key):
+            await forget()
         raise
+    except BaseException:
+        if not await asyncio.shield(flow_acts.run_exists(client, start, run_key)):
+            await forget()
+        raise
+    ops.log_action(settings, who, ACTIONS_LOG, f"{project_id}/{action}" + (f"/{subject}" if subject else ""), None,
+                   {"flow": checked.flow, "workflow": workflow_id, "given": given})
+    if refused := await flow_acts.started(client, workflow_id):  # the run was rejected: it holds nothing
+        await forget()
+        raise ops.OpError(f"{checked.flow} did not start: {refused}")
     return Acted(plan=checked, workflow_id=workflow_id)
 
 

@@ -428,6 +428,20 @@ class BacklogEngineTest(unittest.IsolatedAsyncioTestCase, Isolated, Served):
             await self.result(ended)
             self.assertFalse(Path(str(image["path"])).exists())
 
+    async def test_a_start_that_made_no_run_drops_the_images_it_staged_and_one_that_did_keeps_them(self):
+        shot = b"\x89PNG\r\n\x1a\n" + b"pixels"
+        given = {"ask": "match this", "images": attachments.encode([("shot.png", "image/png", shot)])}
+        folders = lambda: sorted(p for p in (self.settings.state / "attachments").glob("*"))  # noqa: E731
+        async with self.worker:
+            await self.current()
+            await self.tracker_has_the_plan()
+            first = await actions.act(self.client, self.settings, PROJECT, "task.capture", given=given, key="once")
+            await self.result(first.workflow_id)
+            [kept] = folders()  # the run that began keeps its image
+            with self.assertRaises(ops.OpError):  # the same key again: Temporal refuses it, and no run is made
+                await actions.act(self.client, self.settings, PROJECT, "task.capture", given=given, key="once")
+            self.assertEqual(folders(), [kept])  # only the refused start's folder went
+
     async def test_a_task_from_your_words_is_drafted_redrafted_on_your_note_and_made_when_you_approve(self):
         async with self.worker:
             await self.current()
