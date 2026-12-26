@@ -28,7 +28,7 @@ services:
 
   # One-shot: Temporal's two databases at the schema this admin-tools image ships (idempotent, every `up`).
   temporal-schema:
-    image: temporalio/admin-tools:1.32.0
+    image: temporalio/admin-tools:1.32.3
     restart: "no"
     depends_on:
       db:
@@ -44,7 +44,7 @@ services:
     logging: *logging
 
   temporal:
-    image: temporalio/server:1.32.0
+    image: temporalio/server:1.32.3
     restart: unless-stopped
     depends_on:
       temporal-schema:
@@ -71,7 +71,7 @@ services:
 
   # One-shot: the namespace `factory`; its retention and search attributes are set by the worker (ops.ensure_namespace).
   temporal-setup:
-    image: temporalio/admin-tools:1.32.0
+    image: temporalio/admin-tools:1.32.3
     restart: "no"
     depends_on:
       temporal:

@@ -1,6 +1,6 @@
 # #244: Upgrade temporalio/server and admin-tools 1.32.0 → 1.32.3 (security fixes)
 
-**Design:** drafting
+**Design:** approved
 
 ## Description
 
