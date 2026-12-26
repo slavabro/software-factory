@@ -289,6 +289,7 @@ class RolloutWave(BaseModel):
 class RolloutPlan(BaseModel):
     waves: list[RolloutWave]
     soak_minutes: int
+    yes_within_days: int  # a wave waiting for a yes this long stops the rollout ([deploy] yes_within_days)
 
 
 class RolloutInput(BaseModel):

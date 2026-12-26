@@ -35,7 +35,10 @@ class CostConfigError(ValueError):
 class CostSettings:
     task_pattern: str | None = None  # None: inherit (user file, then usage.DEFAULT_TASK_PATTERN)
     plan_monthly_usd: float | None = None
-    stale_hours: float | None = None
+    # how old the usage store may be before a session's start refreshes it in the background (user file only): a
+    # session's own turns are written as it runs, and nothing says when a person wants another machine's counted
+    # chosen: a person weighs a budget line read late against a background scan at each session start
+    stale_hours: float = 6.0
     web_search_usd: float | None = None
     prices: dict[str, dict[str, float]] = field(default_factory=dict)
 

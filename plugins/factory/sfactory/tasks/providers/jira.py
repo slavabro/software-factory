@@ -28,13 +28,15 @@ import base64
 import json
 import os
 import re
+import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from ... import runner, tls
 from ..model import Change, Draft, Task, change_problems, draft_problems
@@ -71,9 +73,22 @@ def doc_of(text: str) -> dict[str, Any]:
         {"type": "paragraph", "content": [{"type": "text", "text": p}] if p else []} for p in paragraphs]}
 
 
+def _retry_after(e: urllib.error.HTTPError) -> float | None:
+    """The seconds Jira's rate limit says to wait (429 with Retry-After in seconds); None for any other answer, and for
+    a 429 that doesn't say: never a guess."""
+    if e.code != HTTPStatus.TOO_MANY_REQUESTS:
+        return None
+    try:
+        wait = float(e.headers.get("Retry-After") or "")
+    except ValueError:
+        return None
+    return wait if wait >= 0 else None
+
+
 class JiraTracker:
     kind = "jira"
     can = frozenset({"create", "update", "parent", "blocked_by", "changes", "setup"})
+    pace = 0.0  # Jira says when to wait: a 429 with its Retry-After (`_call`)
 
     def __init__(self, settings: TaskSettings, root: Path) -> None:
         self.settings = settings
@@ -117,19 +132,31 @@ class JiraTracker:
             f"{self.url}{path}", method=method, data=json.dumps(body).encode() if body is not None else None,
             headers={"Authorization": f"Basic {auth}", "Accept": "application/json",
                      "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(request, timeout=runner.liveness_bound(), context=tls.context()) as response:  # noqa: S310
-                raw = response.read()
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode(errors="replace")[:300]
-            if e.code == HTTPStatus.NOT_FOUND:
-                raise NotFound(f"Jira: not found ({path})") from None
-            if e.code in (HTTPStatus.BAD_REQUEST, HTTPStatus.CONFLICT, HTTPStatus.UNPROCESSABLE_ENTITY):
-                raise Refused(f"Jira refused: {detail}") from None
-            raise TrackerError(f"Jira answered {e.code}: {detail}") from None
-        except (urllib.error.URLError, OSError) as e:
-            raise TrackerError(f"Jira could not be reached: {e}") from None
+        while True:
+            try:
+                with urllib.request.urlopen(request, timeout=runner.liveness_bound(), context=tls.context()) as response:  # noqa: S310
+                    raw = response.read()
+                break
+            except urllib.error.HTTPError as e:
+                wait = _retry_after(e)
+                if wait is None:
+                    self._refused(e, path)
+                bound = runner.liveness_bound()  # one bad header never stalls a move: the bound is the longest wait
+                print(f"Jira: rate limited (429); waiting {min(wait, bound):g}s as its Retry-After says ({wait:g}s)"
+                      f"{f', at most the liveness bound ({bound:g}s)' if wait > bound else ''}", file=sys.stderr)
+                time.sleep(min(wait, bound))
+            except (urllib.error.URLError, OSError) as e:
+                raise TrackerError(f"Jira could not be reached: {e}") from None
         return json.loads(raw) if raw.strip() else None
+
+    @staticmethod
+    def _refused(e: urllib.error.HTTPError, path: str) -> NoReturn:
+        detail = e.read().decode(errors="replace")[:300]
+        if e.code == HTTPStatus.NOT_FOUND:
+            raise NotFound(f"Jira: not found ({path})") from None
+        if e.code in (HTTPStatus.BAD_REQUEST, HTTPStatus.CONFLICT, HTTPStatus.UNPROCESSABLE_ENTITY):
+            raise Refused(f"Jira refused: {detail}") from None
+        raise TrackerError(f"Jira answered {e.code}: {detail}") from None
 
     # ---- reads --------------------------------------------------------------------------------------------------
 

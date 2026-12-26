@@ -17,7 +17,7 @@ held back by its debounce and by the open run, not by a timer:
 - **Take stock per kind of reading.** A kind (health, pause, rollouts) is compared only once it was read before for
   that instance; its first good read is only recorded. A record unreadable at first and readable later sends none of
   its history.
-- **Debounce.** A worse health counts once two reads in a row agree on it, so one bad read is no event.
+- **Debounce.** A changed health counts once the next read confirms it, so one bad read is no event.
 - **One at a time.** No event of a kind starts flows on an environment while a run an earlier one started there is open.
   A change either rule keeps from the flows is still sent to the project's support, whose case log joins it
   (`EmitInput.listeners`).
@@ -59,7 +59,6 @@ from engine.support import catalog
 
 EVENTS = factory_events.PRODUCTION_EVENTS
 WORSE = {"degraded": 1, "down": 2}  # health, by how bad: an event fires on getting worse into one of these
-AGREE = 2  # reads in a row that must agree on a worse health before it counts
 HEALTHY = ("deployed", "superseded")  # the outcomes of a rollout that went out healthy (merge/rollouts.py OUTCOMES)
 HELD = ("health", "paused", "outcomes")  # what a rollout reads of an instance: a change to it is a look
 
@@ -112,13 +111,14 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime,
         if health is not None:
             state_now = health.state
             if "health" not in mine:  # its first good read: take stock
-                mine["health"], mine["last"], mine["agree"] = state_now, state_now, AGREE
+                mine["health"], mine["last"] = state_now, state_now
                 mine["bad"] = state_now if state_now in WORSE else ""
             else:
-                mine["agree"] = mine["agree"] + 1 if state_now == mine["last"] else 1
+                confirmed = state_now == mine["last"]  # the read before said the same: not a blip
                 mine["last"] = state_now
+                mine.pop("agree", None)  # an older engine's count of reads that agreed
                 was = mine["health"]
-                if mine["agree"] >= AGREE and state_now != was:
+                if confirmed and state_now != was:
                     mine["health"] = state_now
                     if WORSE.get(state_now, 0) > WORSE.get(was, 0):
                         send(inst.key, f"production.{state_now}", at,

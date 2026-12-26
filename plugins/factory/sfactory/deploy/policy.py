@@ -10,6 +10,7 @@ behaviour where it acts: delivery control (engine/delivery.py) for a gate, a sou
                                             gate passes
     gate           (environment, instance)  auto · a release goes out by itself · ask · it waits for a person's yes
     soak_minutes   (environment)            how long each wave stays healthy before the next one starts
+    yes_within_days (environment)           how long a wave waits for a person's yes before its rollout stops
     replay_check   (environment, instance)  report · enforce: what the deployer does with a failing replay check
 
 Where a release comes from is not a setting: the first environment in `order` takes releases, each later one takes
@@ -82,13 +83,19 @@ SOAK = Setting(
     "soak_minutes", "Bake time", "How long must a release stay healthy before it goes further?", (ENVIRONMENT,), 30,
     unit="min", explains="a release stays healthy this long in each wave before the next wave, or the next environment, "
                          "gets it")
+# a rollout has no stop of its own yet (on the Desk, the API or the CLI): its wait for a yes ends here
+YES_WITHIN = Setting(
+    "yes_within_days", "Wait for a yes", "How long does a wave wait for your yes?", (ENVIRONMENT,),
+    7,  # chosen: a rollout has no stop of its own yet; a wave nobody answers must not hold the line
+    unit="days", least=1,
+    explains="a wave waiting for a person's yes this long stops its rollout, saying so; the next release goes again")
 REPLAY_CHECK = Setting(
     "replay_check", "Replay check", "What happens when a release fails its replay check?", (ENVIRONMENT, GROUP),
     "report",
     (Option("report", "Reports it", "a failing check is reported and the release still ships"),
      Option("enforce", "Stops the release", "a failing check stops the release before it goes live")))
 
-SETTINGS: tuple[Setting, ...] = (RELEASE, GATE, SOAK, REPLAY_CHECK)
+SETTINGS: tuple[Setting, ...] = (RELEASE, GATE, SOAK, YES_WITHIN, REPLAY_CHECK)
 BY_KEY = {s.key: s for s in SETTINGS}
 
 

@@ -38,6 +38,7 @@ NOT_FOUND = 4
 
 class CommandsTracker:
     kind = "commands"
+    pace = 0.0  # each command runs to its end before the next: the project's own command keeps its tracker's limits
 
     def __init__(self, settings: TaskSettings, root: Path) -> None:
         self.settings = settings

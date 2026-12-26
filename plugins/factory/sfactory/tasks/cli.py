@@ -202,7 +202,8 @@ def parser() -> argparse.ArgumentParser:
     mg = sub.add_parser("migrate", help="the move job: tasks from a JSON file into the tracker")
     mg.add_argument("--from", dest="source", required=True, type=Path)
     mg.add_argument("--dry-run", action="store_true")
-    mg.add_argument("--pace", type=float, default=1.0, help="seconds between writes (the tracker's rate limits)")
+    mg.add_argument("--pace", type=float, default=None,
+                    help="seconds between writes (default: the tracker's own, as its rate limits ask)")
     dp = sub.add_parser("design-path", help="where the task's design lives (tasks.toml `designs`): the existing file, or the one to write")
     dp.add_argument("key")
     dp.add_argument("--exists", action="store_true", help="exit 1 unless the design file is there (a step that must leave one checks)")

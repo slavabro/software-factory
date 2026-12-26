@@ -4,7 +4,6 @@ slots, and the guard on the agent's triage. A read model: it starts nothing (the
 from __future__ import annotations
 
 import dataclasses
-import datetime as dt
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
@@ -175,10 +174,10 @@ def flow_id(project: sdlc.Project) -> str:
     return found[0][1] if found else ""
 
 
-def passed_over(project: str, flow_id: str, at: dt.datetime) -> dict[str, str]:
-    """Task -> why the last triage of the past day (by the dispatch flow `flow_id`) left it where it is: skipped by the
-    agent, refused by the guard, or chosen and not started."""
-    for run in runlog.each(project, process=flow_id, since=at - dt.timedelta(days=1)):
+def passed_over(project: str, flow_id: str) -> dict[str, str]:
+    """Task -> why the last triage (by the dispatch flow `flow_id`) left it where it is, until the next one says
+    again, whatever its age: skipped by the agent, refused by the guard, or chosen and not started."""
+    for run in runlog.each(project, process=flow_id):
         if run.ended and (triage := kept(run, "triage.json")) is not None:
             if run.result != "ok":
                 return {}

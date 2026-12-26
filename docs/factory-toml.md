@@ -294,6 +294,7 @@ places = [{ kind = "machine" }] # where an instance may join from; { kind = "mac
                                 # kubernetes (cluster, namespace) and cloud (provider, service, region) too
 min_instances = 1               # fewer is a finding on the Desk (a floor, not a controller)
 silent_after_minutes = 15       # not seen this long: silent (rollouts skip it; the Desk offers Retire…)
+yes_within_days = 7             # a wave waiting for your yes this long: the rollout stops, saying so
 max_instances = 0               # 0: no limit
 url = "https://{machine}.example.ts.net"   # each instance's address: {machine}, {instance}, {environment}
 health = { path = "/health", expect = 200, parts = "services" }   # read at that address; unanswered for the liveness

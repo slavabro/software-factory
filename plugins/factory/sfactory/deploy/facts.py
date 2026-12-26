@@ -42,7 +42,7 @@ def gather(cfg: Config, environment: str, now: datetime | None = None) -> str:
     at = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
     lines = [f"# Production facts: {cfg.project}, {environment}", "",
              f"Read at {at} from its deploy record ({deploy.record}) and its health checks.", "",
-             f"- Gate: {env.gate}; bake time {env.soak_minutes} min; waves "
+             f"- Gate: {env.gate}; bake time {env.soak_minutes} min; a wave waits for a yes up to {env.yes_within_days} days; waves "
              + " then ".join("+".join(w) for w in env.waves)]
     try:
         live = inventory.instances(deploy, cfg.root, record, environment, with_silent=True)
