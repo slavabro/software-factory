@@ -220,8 +220,12 @@ and their data: [factory-sdlc.md](../factory-sdlc.md).
 reads the products whose flows listen to production, or whose support is on, and sends `production.down`, `production.degraded`,
 `rollout.failed` and `release.paused` once per change, with what it saw and what it hasn't sent yet kept in
 `<state>/production-events.v<N>/`, named by `sfactory/stores.py` (at least once, deduplicated by each event's id: `emit` starts a listening flow once
-per id), so neither the next turn nor a restart sends one twice (`engine/watch.py`). Delivery control runs while a project's
-[deploy] takes requests or such a flow listens.
+per id), so neither the next turn nor a restart sends one twice (`engine/watch.py`). A rollout is news by its id: every
+rollout told, or taken stock of, is kept (`told`, its id and start) for the run-log retention (`retention_days`), so a
+read that widens (a record that lists its whole history when it cannot find where to stop, as at an engine switch) sends
+none twice; an older engine's memory of the last read (`failed`, `healthy`) seeds it once, with every rollout that
+ended before the newest of that read started (already past when it was written). Delivery control runs while a
+project's [deploy] takes requests or such a flow listens.
 
 **CI control** is the schedule `ci/control`, running `CiControl` every `poll_seconds` (engine.toml) while some served project declares
 `[ci]` (kept when a project can't be read, deleted when none declares it): for each such project it routes CI by its
@@ -291,10 +295,23 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
   incident flow). There is no automatic rollback: asking for the older release (the Production page) is it.
   **A product ahead of the engine** (it merged a setting this build predates, so this build refuses its config and
   delivery cannot read what to ship) is the one case delivery cannot handle alone: the `delivery` feed ships the engine
-  to it first (`feedkinds.rescue`): the deploy source's newest commit whose checks all passed (the repo's own CI gate
-  cannot be read by this build), once per commit, never back, never while a deploy runs. A source is **fetched first** whenever any repo cannot be read, and the repos are judged again against it: a source that predates the new setting cannot tell "ahead of the engine" from "wrong", so judging before fetching would never ship the first release that adds a setting (it did not, once). "Ahead" is decided against
-  the deploy source's code (`install.newer_reads`: does the code a deploy would build read it?), kept per commit of
-  the repo and of the source. A rollout is pinned to the build it started on,
+  to it first (`engine/rescue.py`, `judge`): the deploy source's newest commit whose checks passed by the policy
+  delivery compiles from the source's own settings (`merge_settings.policy`, its CI fields mapped by one function,
+  `merge_settings.ci_fields`: a check the repo calls plumbing never holds it), once
+  per commit, never back, never while a deploy runs. A source is **fetched first** whenever any repo cannot be read, and the repos are judged again against it: a source that predates the new setting cannot tell "ahead of the engine" from "wrong", so judging before fetching would never ship the first release that adds a setting (it did not, once). "Ahead" is decided against
+  the deploy source's code (`install.source_reads`, the one run of the code a deploy would build: whether it reads the
+  repo is its exit code alone; after that it says the repo's CI fields by its own `ci_fields`, or why it cannot), kept
+  per commit of the repo and of the source (`Committed.source_ci`). **Behind is a stated
+  state, never a silence:** `judge` ships, or returns the one reason it does not (`rescue.Reason`: `source` the source
+  could not be fetched, `repo` its code refuses the repo too, `nohead`, `current` the engine runs the source's newest
+  commit, `gate` the source's own CI settings cannot be read, `github`, `unpassed` no newer commit passed its checks,
+  naming the gate and the newest verdicts, `tried` that commit was deployed once (failed, unknown or done) and a person
+  decides, `history` the running commit is not in its history, `busy` a deploy of it runs or cannot start; `level` when
+  every repo reads, which says nothing). The reason's line (`engine rescue <reason>: ...`) is the delivery feed's
+  `FeedResult.verdict`, kept apart from its news (and leading its message), which `factory engine feeds`, the API and
+  the Desk show; `ops.snapshot` puts that verdict alone on the repo's "engine is older" finding
+  (the Desk's engine page, the API's repo read, `factory engine status`) for as long as the state holds, rewritten at
+  every read. A rollout is pinned to the build it started on,
   so the old build is retired by the first upgrade after the rollout ends. A product's `[ci] gate` decides which merges
   count as releases, so no engine setting says it.
 - **The deploy source** (`sfactory/enginesource.py`; `factory engine deploy-source`; the API action
@@ -334,7 +351,9 @@ breaks a run in flight and needs no patching. A run that waits for a person has 
 - **Retire:** a build may stop once it isn't Current, the server calls it drained (its own drainage status, which
   waits out its visibility's lag after the build stopped being Current) and no open run is pinned to it, counted at
   that moment from the server's visibility in every open status (Running, Paused, and any other that isn't closed:
-  `ops.pinned_query`). Its worker is stopped and its directory and worker log deleted. Each old build is read once
+  `ops.pinned_query`). Its worker is stopped and its directory deleted; its worker log moves to `logs/retired/`, kept
+  for the run-log retention (`retention_days`) so a stall can still be read, and the upkeep pass
+  (`TestServerSweep`, `install.prune_retired_logs`) removes it after. Each old build is read once
   (`drained`): one not drained yet, including the build the deploy just replaced, stays up, idle, and is retired at
   the first upgrade that finds it drained; nothing waits for it. `factory engine status` and the System page say
   which are kept ("kept: N builds draining (oldest since T)").

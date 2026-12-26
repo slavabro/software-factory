@@ -166,6 +166,7 @@ class FeedView:
     read_at: float | None  # workflow time of its last read (epoch s)
     push: bool  # a webhook tells it of changes, besides the pull
     why_not_push: str  # when it is pull only: why
+    verdict: str = ""  # what its last read holds of its subject, apart from its news (FeedResult.verdict)
 
 
 async def views(client: Client, settings: EngineSettings, push: tuple[bool, str]) -> list[FeedView]:
@@ -187,5 +188,6 @@ async def views(client: Client, settings: EngineSettings, push: tuple[bool, str]
             kind=kind_name, subject=subject, says=kind.says if kind else "", pull_seconds=int(got.get("pull_seconds", 0)),
             reconcile_seconds=int(got.get("reconcile_seconds", 0)), ok=got.get("ok"), message=str(got.get("message", "")),
             changed=int(got.get("changed", 0) or 0), read_at=got.get("read_at"),
-            push=on and has_hook, why_not_push=("" if on and has_hook else why if not on else "no webhook concerns it")))
+            push=on and has_hook, why_not_push=("" if on and has_hook else why if not on else "no webhook concerns it"),
+            verdict=str(got.get("verdict", ""))))
     return sorted(out, key=lambda v: (v.kind, v.subject))

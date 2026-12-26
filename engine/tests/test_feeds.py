@@ -300,123 +300,6 @@ class FeedSettingsTest(unittest.TestCase):
             self.assertNotIn(secret.decode(), again.getvalue())  # and never again
 
 
-class RescueTest(unittest.TestCase):
-    """A repo merged ahead of the engine is one delivery cannot read: the engine ships itself to it, once, and only safely."""
-
-    NEWER, RUNNING = "b" * 40, "a" * 40
-
-    def setUp(self):
-        from engine import schedules
-        self.schedules = schedules
-        self.started: list[str] = []
-        self.logged: list[Any] = []
-        self.refreshed = 0
-        self.tried: list[Any] = []
-        self.behind = True
-        self.head: str | None = self.NEWER
-        self.ci = [mock.Mock(version=self.NEWER, ci="passed"), mock.Mock(version=self.RUNNING, ci="passed")]
-        self.descends = True
-        case = self
-
-        class Source:
-            root = Path("/clone")
-
-            def refresh(self_) -> None:
-                case.refreshed += 1
-
-            def head(self_) -> str | None:
-                return case.head
-
-            def branch(self_) -> str:
-                return "main"
-
-        def desired(settings: Any) -> Any:
-            want = schedules.Wanted()
-            if case.behind:
-                want.unreadable["/r"] = ("x/y", schedules.behind("a key it predates"))
-            else:
-                want.unreadable["/r"] = ("x/y", schedules.Problem("settings", "refused", "bad", "fix it"))
-            return want
-
-        def start(state: Any, commit: Any = None, wait: float = 0.0) -> Any:
-            case.started.append(commit)
-            return mock.Mock(deploy_id="20261216T200000Z", meta={"source": "~/clone", "commit": self.RUNNING})
-
-        patches = [
-            mock.patch.object(schedules, "desired", desired),
-            mock.patch.object(feedkinds.install, "deploy_source", lambda cfg=None: Source()),
-            mock.patch.object(feedkinds.install, "current_build", lambda: "b1"),
-            mock.patch.object(feedkinds.install, "build_commit", lambda build: case.RUNNING),
-            mock.patch.object(feedkinds.deploy_releases, "merges", lambda root, branch, gate, running=(): case.ci),
-            mock.patch.object(feedkinds.enginedeploy, "newest", lambda state: iter(case.tried)),
-            mock.patch.object(feedkinds.enginedeploy, "start", start),
-            mock.patch.object(feedkinds.ops, "log_action", lambda *a: case.logged.append(a)),
-            mock.patch.object(feedkinds.enginesource, "git",
-                              lambda root, *a, **k: mock.Mock(returncode=0 if case.descends else 1)),
-        ]
-        for p in patches:
-            p.start()
-            self.addCleanup(p.stop)
-        self.settings = EngineSettings(state=Path(tempfile.mkdtemp()))
-
-    def test_a_product_ahead_of_the_engine_gets_the_newest_commit_that_passed_every_check_once(self):
-        said = feedkinds.rescue(self.settings)
-        self.assertEqual((self.started, len(said), "x/y is ahead of the engine" in said[0]), ([self.NEWER], 1, True))
-        self.assertEqual((self.refreshed, self.logged[0][2]), (1, "deploy"))  # fetched first; logged as the engine's own
-        self.tried = [mock.Mock(commit=self.NEWER)]  # that deploy exists now: whatever came of it, a person decides
-        self.assertEqual(feedkinds.rescue(self.settings), [])
-        self.assertEqual(self.started, [self.NEWER])
-
-    def test_a_stale_source_is_fetched_before_a_repo_is_judged_wrong_or_ahead(self):
-        # The real case (a new [ci.suites] key): the repo is refused, and the deploy source's tree was last fetched before the
-        # merge, so it cannot read the key either: judged now, the repo is "merely wrong" and nothing would ever fetch.
-        # The source must be brought up to date first, and the judgement made against what it then has.
-        fetched = []
-        self.behind_after_fetch = True
-        def desired(settings: Any) -> Any:
-            want = self.schedules.Wanted()
-            behind = fetched and self.behind_after_fetch
-            want.unreadable["/r"] = ("x/y", self.schedules.behind("a key it predates") if behind
-                                     else self.schedules.Problem("settings", "refused", "bad", "fix it"))
-            return want
-        refresh = feedkinds.install.deploy_source().refresh
-        with mock.patch.object(self.schedules, "desired", desired), \
-                mock.patch.object(feedkinds.install, "deploy_source", lambda cfg=None: mock.Mock(
-                    root=Path("/clone"), refresh=lambda: (fetched.append(1), refresh())[1], head=lambda: self.head,
-                    branch=lambda: "main")):
-            said = feedkinds.rescue(self.settings)
-        self.assertEqual((fetched, self.started), ([1], [self.NEWER]))  # fetched, then judged, then shipped
-        self.assertIn("ahead of the engine", said[0])
-
-    def test_it_does_nothing_while_no_repo_is_ahead_and_a_repo_that_is_merely_wrong_is_left_to_its_owner(self):
-        self.behind = False  # unreadable, and the deploy source (fetched to be sure) refuses it too: the repo's own mistake
-        self.assertEqual(feedkinds.rescue(self.settings), [])
-        self.assertEqual((self.started, self.refreshed), ([], 1))  # one fetch to be sure, and nothing shipped
-
-    def test_while_every_repo_reads_nothing_is_fetched_and_nothing_is_asked_of_anyone(self):
-        with mock.patch.object(self.schedules, "desired", lambda settings: self.schedules.Wanted()):
-            self.assertEqual(feedkinds.rescue(self.settings), [])
-        self.assertEqual((self.started, self.refreshed), ([], 0))  # the usual case costs nothing
-
-    def test_it_waits_for_checks_and_never_ships_what_runs_or_goes_back(self):
-        self.ci = [mock.Mock(version=self.NEWER, ci="running"), mock.Mock(version=self.RUNNING, ci="passed")]
-        self.assertEqual(feedkinds.rescue(self.settings), [])  # the newest has not passed: the one that runs is no news
-        self.ci = [mock.Mock(version=self.NEWER, ci="passed")]
-        self.head = self.RUNNING
-        self.assertEqual(feedkinds.rescue(self.settings), [])  # the source is what runs
-        self.head = self.NEWER
-        self.descends = False
-        self.assertEqual(feedkinds.rescue(self.settings), [])  # the running commit is not in its history: not guessed at
-        self.assertEqual(self.started, [])
-
-    def test_a_source_or_github_that_cannot_be_reached_or_a_deploy_already_running_changes_nothing(self):
-        with mock.patch.object(feedkinds.deploy_releases, "merges", side_effect=RuntimeError("gh: not logged in")):
-            self.assertEqual(feedkinds.rescue(self.settings), [])
-        with mock.patch.object(feedkinds.enginedeploy, "start", side_effect=feedkinds.enginedeploy.DeployError("busy")):
-            self.assertEqual(feedkinds.rescue(self.settings), [])
-        self.assertEqual(self.logged, [])  # nothing started, nothing said
-
-
 class DeliveryKindTest(unittest.IsolatedAsyncioTestCase):
     """The delivery feed is the machine's, and each read is the turn delivery control used to take every minute."""
 
@@ -442,6 +325,27 @@ class DeliveryKindTest(unittest.IsolatedAsyncioTestCase):
             result, events = await feeds.kinds()["delivery"].read(ctx, FeedRef(kind="delivery"), False)
         self.assertEqual((result.ok, result.changed, events), (True, 2, []))
         self.assertIn("started #323", result.message)
+
+    async def test_a_read_says_first_why_the_engine_has_not_shipped_itself_and_nothing_while_none_is_ahead(self):
+        from engine import rescue
+
+        async def deliver(client: Any, settings: Any, readings: Any) -> list[str]:
+            return ["slavabro/x/production: started #323"]
+
+        async def watch(client: Any, settings: Any, readings: Any) -> list[str]:
+            return []
+        for verdict, message in (
+                (rescue.Verdict(rescue.Reason.UNPASSED, detail="no commit past aaaaaaa has passed its checks"),
+                 "engine rescue unpassed: no commit past aaaaaaa has passed its checks; "
+                 "slavabro/x/production: started #323"),
+                (rescue.Verdict(rescue.Reason.LEVEL, detail="every repo reads"), "slavabro/x/production: started #323")):
+            with mock.patch.object(feedkinds.delivery, "deliver", deliver), \
+                    mock.patch.object(feedkinds.watch, "watch", watch), \
+                    mock.patch.object(rescue, "judge", lambda settings, verdict=verdict: verdict):
+                ctx = feeds.Context(None, EngineSettings(), None)  # type: ignore[arg-type]
+                result, _ = await feeds.kinds()["delivery"].read(ctx, FeedRef(kind="delivery"), False)
+            self.assertEqual(result.message, message, verdict.reason)
+            self.assertEqual(result.verdict, verdict.line)  # kept apart from the news: what the finding shows
 
 
 class TasksReadTest(unittest.TestCase):

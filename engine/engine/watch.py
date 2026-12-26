@@ -8,8 +8,8 @@ each instance against what it saw before:
     production.down       its health became down (from anything better), and stayed so for two reads in a row
     production.degraded   its health became degraded (from healthy or unknown), and stayed so for two reads
     production.recovered  its health is healthy again after it was degraded or down, for two reads (unknown is none)
-    rollout.failed        a rollout its record says failed, not seen failed before
-    rollout.succeeded     a rollout its record says went out healthy (deployed, or superseded since), not seen before
+    rollout.failed        a rollout its record says failed, not told before
+    rollout.succeeded     a rollout its record says went out healthy (deployed, or superseded since), not told before
     release.paused        its releases became paused (by a person, a flow or its deployer)
 
 Once per change, never per read, and never on a clock: an event is a change of state, so a flapping instance is
@@ -25,8 +25,12 @@ held back by its debounce and by the open run, not by a timer:
   folder a run's news uses too) before what was seen moves (`<state>/production-events.v<N>/<project>.json`, the
   folder named by sfactory/stores.py, written whole and atomically), then sent (`flows.send_owed`). An event that
   couldn't be sent is sent again next turn, or by the upkeep pass, under the same id, which starts each listening
-  flow at most once (flows.emit with an `id`). An older engine's `unsent` list is moved into the outbox once. A file that can't be read is set aside and the next turn takes stock again: said once
-  in the action log, and a finding on the product's Production page.
+  flow at most once (flows.emit with an `id`). A rollout is news by its id: every rollout told (or taken stock of)
+  is kept in `told` with its start, for the run-log retention (`retention_days`), so a read that widens (a record
+  that lists its whole history when it can't find where to stop) sends none twice; an older engine's memory of the
+  last window (`failed`, `healthy`) seeds it once, with every rollout that ended before that window's newest
+  started. An older engine's `unsent` list is moved into the outbox once. A file that can't be read is set aside and
+  the next turn takes stock again: said once in the action log, and a finding on the product's Production page.
 Every event names its `environment` and `instance`, so a trigger `"on": "environment"` runs on it.
 
 **What it holds is what a rollout reads** (workflows/rollout.py, `held`): each instance's rollouts by their record id,
@@ -43,7 +47,7 @@ import json
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -83,13 +87,46 @@ def _key(r: Any) -> str:
     return str(r.id) if r.id else f"{r.version}@{r.started}"
 
 
-def changes(views: Iterable[Any], state: dict[str, Any], now: datetime,
+def _at(when: Any) -> datetime | None:
+    """A record's ISO time (one without a zone is UTC); None when it can't be read."""
+    try:
+        at = datetime.fromisoformat(str(when))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def _recent(started: str, cutoff: datetime) -> bool:
+    """A rollout that started inside the retention: older is neither news nor kept, so the two never disagree."""
+    at = _at(started)
+    return at is None or at >= cutoff  # a time that can't be read is kept, never dropped
+
+
+def _seed(rollouts: list[Any], window: list[str], now: datetime) -> dict[str, str]:
+    """`told` for a file from before it: what an older engine's last window (`failed`, `healthy`) already told, each with
+    its start from the read (else `now`), and every rollout of the read that ended before the newest of that window
+    started: it was past when the window was written (the read widens at an engine switch, the upgrade among them, and
+    lists the whole history), so it is not news. A rollout that ends after that start is news, sent once."""
+    here = {_key(r): r for r in rollouts}
+    told = {i: str(here[i].started) if i in here else now.isoformat() for i in window}
+    newest = max((at for i in window if i in here and (at := _at(here[i].started)) is not None), default=None)
+    if newest is None:
+        return told
+    for r in rollouts:
+        ended = _at(getattr(r, "ended", None) or r.started)
+        if ended is not None and ended < newest:
+            told.setdefault(_key(r), str(r.started))
+    return told
+
+
+def changes(views: Iterable[Any], state: dict[str, Any], now: datetime, kept: timedelta,
             quiet: Callable[[str, str], bool] = lambda event, environment: False
             ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """(the events to send, each with its id, `"flows": False` on one that starts none; the state after) for a
     product's instances (production.InstanceView) against the state before ({"seen": by instance key}); the state's
-    `looks` gains each environment where what a rollout reads changed (HELD). `quiet(event, environment)`: an earlier
-    event's run is still open there. Pure: nothing is read or written here."""
+    `looks` gains each environment where what a rollout reads changed (HELD). `kept` is the retention
+    (`settings.retention_days`): how far back a rollout can be news and a told id is remembered.
+    `quiet(event, environment)`: an earlier event's run is still open there. Pure: nothing is read or written here."""
     seen = dict(state.get("seen", {}))
     out: list[dict[str, Any]] = []
     at = now.isoformat(timespec="seconds")
@@ -133,21 +170,25 @@ def changes(views: Iterable[Any], state: dict[str, Any], now: datetime,
             mine["paused"] = paused
         rollouts = v.rollouts.value if not v.rollouts.error else None
         if rollouts is not None:
-            failed = [r for r in rollouts if r.outcome == "failed"]
-            if "failed" in mine:
-                for r in reversed(failed):
-                    if _key(r) not in mine["failed"]:
+            cutoff = now - kept
+            failed = [r for r in rollouts if r.outcome == "failed" and _recent(str(r.started), cutoff)]
+            healthy = [r for r in rollouts if r.outcome in HEALTHY and _recent(str(r.started), cutoff)]
+            told: dict[str, str] | None = mine.get("told")  # id -> start, of each rollout sent or taken stock of
+            if told is None and ("failed" in mine or "healthy" in mine):  # a file from before `told`: what it already told
+                told = _seed(list(rollouts), [*mine.get("failed", ()), *mine.get("healthy", ())], now)
+            have = {k: s for k, s in (told or {}).items() if _recent(s, cutoff)}
+            for r in (*reversed(failed), *reversed(healthy)):
+                if told is not None and _key(r) not in have:
+                    if r.outcome == "failed":
                         send(inst.key, "rollout.failed", _key(r),
                              {**base, "release": r.release, "version": r.version, "says": r.says, "url": r.url})
-            healthy = [r for r in rollouts if r.outcome in HEALTHY]
-            if "healthy" in mine:
-                for r in reversed(healthy):
-                    if _key(r) not in mine["healthy"]:
+                    else:
                         send(inst.key, "rollout.succeeded", _key(r),
                              {**base, "release": r.release, "version": r.version, "url": r.url})
-            mine["failed"] = [_key(r) for r in failed]  # what the record shows: one gone from it isn't read again
-            mine["healthy"] = [_key(r) for r in healthy]
-            mine.pop("succeeded", None)  # the old "first after a failure" mark: every healthy rollout is told now
+                have[_key(r)] = str(r.started)  # a duplicate in this very read is told once too
+            mine["told"] = have
+            for old in ("failed", "healthy", "succeeded"):  # an older engine's memory of the last window
+                mine.pop(old, None)
             mine["outcomes"] = {_key(r): r.outcome for r in rollouts}
         seen[inst.key] = mine
         if {k: mine.get(k) for k in HELD} != before and inst.environment not in looks:
@@ -285,7 +326,8 @@ async def watch(client: Any, settings: EngineSettings, readings: Readings) -> li
             before = await asyncio.to_thread(_read, settings, path, p.project)
             quiet = await asyncio.to_thread(_open_runs_of, p.project)
             views = await _with_asked(client, root, p, said)
-            events, state = changes(views, before, datetime.now(timezone.utc), quiet)
+            events, state = changes(views, before, datetime.now(timezone.utc), timedelta(days=settings.retention_days),
+                                    quiet)
             events = events if listens else []  # held for its rollouts only: no flow takes them
             for ev in [*before.get("unsent", []), *events]:  # an older engine's unsent news, moved once, and the new
                 where = f"{p.project}/{ev['data']['environment']}/{ev['data']['instance']}"

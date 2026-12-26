@@ -311,7 +311,8 @@ class OpsServerTest(unittest.IsolatedAsyncioTestCase, Isolated):
         toml.write_text(toml.read_text() + '\n[land]\nwith = "skill:land"\n')  # refused by this build
         git("commit", "-qam", "a key this build predates", cwd=self.repo)
         git("push", "-q", "origin", "main", cwd=self.repo)
-        with mock.patch.object(schedules.install, "newer_reads", lambda root, ref: True):  # the source reads it
+        with mock.patch.object(schedules.install, "source_reads",  # the source reads it
+                               lambda root, ref: install.SourceRead({"gate_check": "CI OK", "non_gating": []})):
             report = await ops.reconcile(self.client, self.settings)
             snap = await ops.snapshot(self.client, self.settings)
         said = next(line for line in report if line.startswith("needs you: local/demo — the engine is older"))

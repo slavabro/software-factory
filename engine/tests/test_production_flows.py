@@ -22,6 +22,7 @@ from engine.factory import deploy_model, runlog
 from engine.models import EmitResult, FlowRef, FlowStepInput, RolloutCheck
 from engine.workflows.rollout import rollout_id
 from engine.readings import Reading, Readings
+from engine.settings import EngineSettings
 from tests.repo_fixture import git, read_only_record
 from tests.test_actions import PROJECT, Base, Engine
 from tests.test_production import Record
@@ -186,10 +187,23 @@ def failed(rid: str, version: str = "f" * 40) -> deploy_model.Rollout:
 
 
 T0 = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+KEPT = timedelta(days=EngineSettings().retention_days)  # the retention: how far back a rollout is news and remembered
 
 
 def minutes(n: float) -> datetime:
     return T0 + timedelta(minutes=n)
+
+
+def deployed(rid: str, started: datetime) -> deploy_model.Rollout:
+    return deploy_model.Rollout("a" * 40, started.isoformat(), "deployed", id=rid)
+
+
+class AtT0(datetime):
+    """The turn's clock: a turn of `watch` reads the time once, and the tests' rollouts are dated by T0, never by today."""
+
+    @classmethod
+    def now(cls, tz: Any = None) -> Any:
+        return T0
 
 
 class WatchTest(WithRecord):
@@ -203,15 +217,15 @@ class WatchTest(WithRecord):
 
         async def none(client: Any, project: str, environment: str) -> Any:
             return None  # no rollout runs: none asked anything
-        patch = mock.patch.object(production, "rollout_run", none)
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(production, "rollout_run", none), mock.patch.object(watch, "datetime", AtT0)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def turns(self, *views: list[Any], quiet: Any = None) -> list[list[str]]:
         state: dict[str, Any] = {}
         out = []
         for i, v in enumerate(views):
-            events, state = watch.changes(v, state, minutes(i), quiet or (lambda e, env: False))
+            events, state = watch.changes(v, state, minutes(i), KEPT, quiet or (lambda e, env: False))
             out.append([e["event"] for e in events if e.get("flows", True)])  # what starts flows
         return out
 
@@ -249,19 +263,127 @@ class WatchTest(WithRecord):
                           ["rollout.succeeded"]])
         self.assertEqual(self.turns([view(eu, rollouts=[good[0]])]), [[]])  # the first read takes stock
 
-    def test_what_it_remembers_is_what_the_record_shows_however_many_rollouts_go_by(self):
-        # Each failed rollout is told once, however many come; what is kept to tell that is what the last read showed
-        # (one gone from the record can't be read again), not a count.
+    def test_what_it_remembers_is_every_rollout_told_inside_the_retention_however_many_go_by(self):
+        # Each failed rollout is told once, however many come; what is kept to tell that is every rollout told that
+        # started inside the retention (`retention_days`), not the last read's window and not a count.
         eu = "production/eu"
-        many = [failed(str(n)) for n in range(1, 61)]
+        days = KEPT.days
+        many = [replace(failed(str(n)), started=(T0 + timedelta(days=n - 2 * days)).isoformat()) for n in range(1, 2 * days + 1)]
         state: dict[str, Any] = {}
         told = []
         for n in range(len(many) + 1):
             shown = many[:n][::-1][:8]  # the record's newest few
-            events, state = watch.changes([view(eu, rollouts=shown)], state, minutes(n), lambda e, env: False)
+            now = T0 + timedelta(days=n - 2 * days)
+            events, state = watch.changes([view(eu, rollouts=shown)], state, now, KEPT, lambda e, env: False)
             told += [e["event"] for e in events]
-        self.assertEqual(told, ["rollout.failed"] * 60)
-        self.assertEqual(sorted(state["seen"][eu]["failed"]), sorted(watch._key(r) for r in many[::-1][:8]))
+        self.assertEqual(told, ["rollout.failed"] * len(many))
+        inside = {watch._key(r) for r in many if datetime.fromisoformat(r.started) >= T0 - KEPT}
+        self.assertEqual(set(state["seen"][eu]["told"]), inside)  # bounded by the retention
+        self.assertNotIn("failed", state["seen"][eu])  # the last window is no longer what it remembers
+
+    def test_the_same_rollout_read_twice_or_twice_in_one_read_is_one_event(self):
+        eu = "production/eu"
+        one = deployed("42", minutes(-30))
+        self.assertEqual(self.turns([view(eu, rollouts=[])], [view(eu, rollouts=[one])], [view(eu, rollouts=[one])]),
+                         [[], ["rollout.succeeded"], []])
+        self.assertEqual(self.turns([view(eu, rollouts=[])], [view(eu, rollouts=[one, one])]), [[], ["rollout.succeeded"]])
+
+    def test_two_rollouts_told_out_of_the_order_they_started_are_both_sent(self):
+        # The later-told one started earlier (a record that lists a slow rollout after a quick one): an id is news, a
+        # start time is no mark that skips it.
+        eu = "production/eu"
+        quick, slow = deployed("43", minutes(-10)), deployed("42", minutes(-60))
+        self.assertEqual(self.turns([view(eu, rollouts=[])], [view(eu, rollouts=[quick])], [view(eu, rollouts=[quick, slow])]),
+                         [[], ["rollout.succeeded"], ["rollout.succeeded"]])
+
+    def test_a_read_that_widens_sends_no_rollout_told_before(self):
+        # The engine switch of 26 Dec: the record listed only the newest few, then, at a switch, its whole history (it
+        # could not find where to stop). Every rollout it lists was told when it came: none is sent again.
+        eu = "production/eu"
+        hundred = [deployed(str(n), minutes(n - 200)) for n in range(100)]
+        state: dict[str, Any] = {}
+        sent = []
+        for n in range(len(hundred) + 1):
+            events, state = watch.changes([view(eu, rollouts=hundred[:n][::-1][:3])], state, minutes(n - 100), KEPT)
+            sent += [e["id"] for e in events]
+        self.assertEqual(len(sent), 100)  # each told once as it came (the first read, of none, took stock)
+        events, state = watch.changes([view(eu, rollouts=hundred[::-1])], state, minutes(1), KEPT)  # widened
+        self.assertEqual(events, [])
+        new = deployed("100", minutes(1))
+        events, state = watch.changes([view(eu, rollouts=[new, *hundred[::-1]])], state, minutes(2), KEPT)
+        self.assertEqual([e["id"] for e in events], ["rollout.succeeded:production/eu:100"])
+
+    def test_an_older_engines_memory_seeds_what_was_told_and_a_rollout_new_at_the_upgrade_is_sent_once(self):
+        eu = "production/eu"
+        told, new = deployed("41", minutes(-60)), deployed("42", minutes(-1))
+        older = {"seen": {eu: {"healthy": ["41"], "failed": [], "outcomes": {"41": "deployed"}}}, "looks": []}
+        events, state = watch.changes([view(eu, rollouts=[new, told])], older, minutes(0), KEPT)
+        self.assertEqual([e["id"] for e in events], ["rollout.succeeded:production/eu:42"])  # in the first read: sent
+        self.assertEqual(set(state["seen"][eu]["told"]), {"41", "42"})
+        self.assertNotIn("healthy", state["seen"][eu])
+        events, _ = watch.changes([view(eu, rollouts=[new, told])], state, minutes(1), KEPT)
+        self.assertEqual(events, [])  # once
+        events, state = watch.changes([view(eu, rollouts=[new, told])], {}, minutes(0), KEPT)
+        self.assertEqual(events, [])  # an instance with neither memory never read rollouts: it takes stock
+        self.assertEqual(set(state["seen"][eu]["told"]), {"41", "42"})
+
+    def test_the_read_at_the_upgrade_sends_none_of_the_history_an_older_engine_had_passed(self):
+        # The upgrade to this build is itself an engine switch: the record's read widens to the whole history while the
+        # older engine's memory holds its last window (3 ids). What ended before that window's newest started was past
+        # when it was written: none of it is sent. A rollout that ended after that start was not yet told: sent once.
+        eu = "production/eu"
+        history = [replace(deployed(str(n), minutes(n * 10 - 1000)), ended=minutes(n * 10 - 995).isoformat())
+                   for n in range(100)]
+        late = replace(deployed("50b", minutes(-520)), ended=minutes(-5).isoformat())  # slow: ended after the window's
+        older = {"seen": {eu: {"healthy": ["97", "98", "99"], "failed": [], "outcomes": {}}}, "looks": []}
+        events, state = watch.changes([view(eu, rollouts=[*history[::-1], late])], older, minutes(0), KEPT)
+        self.assertEqual([e["id"] for e in events], ["rollout.succeeded:production/eu:50b"])
+        self.assertEqual(len(state["seen"][eu]["told"]), 101)
+        events, _ = watch.changes([view(eu, rollouts=[*history[::-1], late])], state, minutes(1), KEPT)
+        self.assertEqual(events, [])
+
+    def test_a_start_with_no_zone_is_utc_and_ages_out_like_any_other(self):
+        eu = "production/eu"
+        naive = deploy_model.Rollout("a" * 40, minutes(-1).replace(tzinfo=None).isoformat(), "deployed", id="41")
+        events, state = watch.changes([view(eu, rollouts=[])], {}, minutes(0), KEPT)
+        events, state = watch.changes([view(eu, rollouts=[naive])], state, minutes(1), KEPT)
+        self.assertEqual([e["id"] for e in events], ["rollout.succeeded:production/eu:41"])  # sent once
+        events, state = watch.changes([view(eu, rollouts=[naive])], state, minutes(2), KEPT)
+        self.assertEqual(events, [])
+        events, state = watch.changes([view(eu, rollouts=[naive])], state, minutes(0) + KEPT, KEPT)
+        self.assertEqual((events, state["seen"][eu]["told"]), ([], {}))  # past the retention: not news, not kept
+
+    def test_a_start_that_cannot_be_read_is_kept_never_dropped(self):
+        eu = "production/eu"
+        unread = deploy_model.Rollout("a" * 40, "sometime on Tuesday", "deployed", id="41")
+        events, state = watch.changes([view(eu, rollouts=[])], {}, minutes(0), KEPT)
+        events, state = watch.changes([view(eu, rollouts=[unread])], state, minutes(1), KEPT)
+        self.assertEqual([e["id"] for e in events], ["rollout.succeeded:production/eu:41"])  # news, once
+        far = minutes(0) + 10 * KEPT
+        events, state = watch.changes([view(eu, rollouts=[unread])], state, far, KEPT)
+        self.assertEqual((events, list(state["seen"][eu]["told"])), ([], ["41"]))  # kept: never sent twice
+
+    def test_an_older_engines_told_id_gone_from_the_read_is_kept_from_now_then_dropped(self):
+        eu = "production/eu"
+        older = {"seen": {eu: {"healthy": ["40"], "failed": ["39"], "outcomes": {}}}, "looks": []}
+        events, state = watch.changes([view(eu, rollouts=[])], older, minutes(0), KEPT)
+        self.assertEqual(events, [])  # seeded, not sent
+        self.assertEqual(state["seen"][eu]["told"], {"39": minutes(0).isoformat(), "40": minutes(0).isoformat()})
+        events, state = watch.changes([view(eu, rollouts=[])], state, minutes(0) + KEPT - timedelta(minutes=1), KEPT)
+        self.assertEqual(set(state["seen"][eu]["told"]), {"39", "40"})
+        events, state = watch.changes([view(eu, rollouts=[])], state, minutes(1) + KEPT, KEPT)
+        self.assertEqual(state["seen"][eu]["told"], {})  # dropped after the retention, counted from when it was seeded
+
+    def test_a_rollout_older_than_the_retention_is_not_news_and_is_dropped(self):
+        eu = "production/eu"
+        recent, old = deployed("41", minutes(-1)), deployed("40", T0 - KEPT - timedelta(minutes=1))
+        events, state = watch.changes([view(eu, rollouts=[recent])], {}, minutes(0), KEPT)
+        events, state = watch.changes([view(eu, rollouts=[recent, old])], state, minutes(1), KEPT)
+        self.assertEqual(events, [])  # older than the retention: not news
+        self.assertEqual(set(state["seen"][eu]["told"]), {"41"})  # nor kept
+        events, state = watch.changes([view(eu, rollouts=[recent])], state, minutes(0) + KEPT + timedelta(minutes=1), KEPT)
+        self.assertEqual((events, state["seen"][eu]["told"]), ([], {}))  # a told id past the retention is dropped
+        self.assertEqual(watch.stores.path(Path("/s"), "production-events").name, "production-events.v2")  # no new version
 
     def test_no_new_event_while_the_last_ones_run_is_open_there(self):
         eu = "production/eu"
@@ -306,7 +428,7 @@ class WatchTest(WithRecord):
         self.assertEqual(self.turn(settings, sent), [])
         self.assertEqual(len(sent), 1)
         path = watch.state_path(settings, PROJECT)
-        self.assertEqual(json.loads(path.read_text())["seen"]["production/us"]["failed"], ["51"])
+        self.assertEqual(list(json.loads(path.read_text())["seen"]["production/us"]["told"]), ["51"])
         self.assertFalse(path.with_name(path.name + ".tmp").exists())  # written whole, then moved into place
 
     def test_an_event_not_sent_is_sent_next_turn_under_the_same_id(self):

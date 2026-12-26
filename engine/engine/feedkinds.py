@@ -15,9 +15,9 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from engine import backlog, delivery, ops, schedules, watch
+from engine import backlog, delivery, rescue, schedules, watch
 from engine.activities.flows import merged, repo_refs
-from engine.factory import config, deploy_releases, enginedeploy, enginesource, install, tasks_port, tasks_settings, tasks_store
+from engine.factory import config, tasks_port, tasks_settings, tasks_store
 from engine.feeds import Context, Kind, Subject, register
 from engine.models import MACHINE, EmitInput, FeedRef, FeedResult, FlowRef
 from engine.settings import EngineSettings
@@ -96,54 +96,16 @@ async def _delivery_subjects(settings: EngineSettings) -> list[Subject]:
     return [Subject(MACHINE)] if want.delivery or want.unreadable else []
 
 
-def rescue(settings: EngineSettings) -> list[str]:
-    """A repo merged ahead of the engine is one delivery can't read: this build refuses its config (a key it predates), so
-    it can't tell what to ship, though the deploy source's code can. That is the one thing delivery can't do alone, and
-    waiting for a person would stop the engine updating itself at every new setting. So the engine's own release goes out
-    here (after fetching the source, since a source that predates the key cannot tell "ahead" from "wrong"): the deploy source's newest commit whose checks all passed (the repo's own CI gate can't be read by this
-    build), once per commit, never back, never while a deploy runs. Anything else (a fetch that fails, CI still running,
-    a commit already tried) is left for the next read or for a person: said by the Desk's "engine is older" finding."""
-    if not schedules.desired(settings).unreadable:
-        return []  # every repo reads: none is ahead of the engine, and nothing is fetched for nothing
-    try:
-        source = install.deploy_source()
-        source.refresh()  # a repo refused because it is ahead is only seen as such by a source that has the newer code
-    except enginesource.SourceError:
-        return []
-    want = schedules.desired(settings)  # judged again against what the source has now (a read is kept per source commit)
-    behind = sorted(project for project, problem in want.unreadable.values() if problem.kind == schedules.BEHIND)
-    if not behind:
-        return []  # refused by the source's code too: the repo's own mistake, said by the Desk's finding
-    head, build = source.head(), install.current_build()
-    running = install.build_commit(build) if build else None
-    if head is None or head == running:
-        return []
-    try:
-        passed = next((r.version for r in deploy_releases.merges(source.root, source.branch(), deploy_releases.Policy(),
-                                                                    running=(running,) if running else ())
-                       if r.ci == deploy_releases.PASSED), None)  # down to what runs: never back
-    except Exception:  # noqa: BLE001 — GitHub unreachable or `gh` missing: the next read tries again
-        return []
-    if passed is None or passed == running or any(d.commit == passed for d in enginedeploy.newest(settings.state)):
-        return []  # nothing passed yet, nothing newer, or this one was tried (and a person decides what comes of it)
-    if running and enginesource.git(source.root, "merge-base", "--is-ancestor", running, passed).returncode:
-        return []  # never back: the running commit is not in its history (a rewritten history, an unmerged branch)
-    try:
-        run = enginedeploy.start(settings.state, passed)
-    except enginedeploy.DeployError:
-        return []  # a deploy is running, or the source can't place it: the next read looks again
-    ops.log_action(settings, "engine", "deploy", str(run.meta.get("source", "")), run.meta.get("commit"), passed)
-    return [f"{', '.join(behind)} is ahead of the engine: deploying {passed[:7]} ({run.deploy_id})"]
-
-
 async def _delivery_read(ctx: Context, ref: FeedRef, full_read: bool) -> tuple[FeedResult, list[EmitInput]]:
     """Each environment whose next release ships by itself starts its rollout, then production's changes are sent as
     events (watch.py). A pull, a push and a full read are the same read: what each product is now. A product ahead of
-    the engine is shipped to it first (`rescue`)."""
-    said = await asyncio.to_thread(rescue, ctx.settings)
+    the engine is shipped to it first (`rescue`), or the reason it is not is the read's message, first; the verdict is
+    also kept apart from the news (`FeedResult.verdict`), which the "engine behind" finding shows."""
+    verdict = await asyncio.to_thread(rescue.judge, ctx.settings)
+    said = [verdict.line] if verdict.line else []
     said += await delivery.deliver(ctx.client, ctx.settings, ctx.readings)
     said += await watch.watch(ctx.client, ctx.settings, ctx.readings)
-    return FeedResult(ok=True, changed=len(said), message="; ".join(said[:3])), []
+    return FeedResult(ok=True, changed=len(said), message="; ".join(said[:3]), verdict=verdict.line), []
 
 
 DELIVERY_PUSH = ("push", "check_suite", "workflow_run", "deployment_status", "status")

@@ -1602,7 +1602,7 @@ class WatchClears(Department):
             await self.current()
             for i, health in enumerate(("healthy", "down", "down", "healthy", "healthy", "down", "down")):
                 events, seen = watch.changes([production_flows.view("production/eu", health, "")], seen,
-                                             production_flows.minutes(i))
+                                             production_flows.minutes(i), production_flows.KEPT)
                 for ev in events:
                     started += (await flow_acts.emit(self.client, self.settings, EmitInput(
                         event=ev["event"], repo=str(self.repo), data=ev["data"], id=ev["id"], at=ev["at"],

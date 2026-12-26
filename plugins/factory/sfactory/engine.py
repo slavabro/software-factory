@@ -50,6 +50,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from . import enginesource, hostos, locks, pin
 
@@ -524,12 +525,18 @@ def source_head() -> tuple[str, str | None, str | None] | None:
 # What the source checkout's own code makes of a repo's committed settings and flows: run in a process of its own, so
 # it never meets the running build's modules (the checkout's `sfactory` goes first on the path).
 READS_CODE = """
-import sys
+import json, sys
 sys.path.insert(0, sys.argv[1])
 from sfactory import config, flow
-config.load_ref(sys.argv[2], sys.argv[3])
+cfg = config.load_ref(sys.argv[2], sys.argv[3])
 with flow.at_ref(sys.argv[2], sys.argv[3]):
     pass
+try:  # the exit code alone says whether the code reads the repo; what CI's verdict depends on is said after, or why not
+    from sfactory.merge import settings
+    said = {"ci": settings.ci_fields(cfg)}
+except Exception as e:
+    said = {"ci": None, "problem": f"{type(e).__name__}: {e}"[:300]}
+print(json.dumps(said))
 """
 
 
@@ -541,32 +548,63 @@ def deploy_source_commit() -> str:
         return ""
 
 
-def newer_reads(root: Path, ref: str) -> bool:
-    """True when the deploy source's code (what a deploy would build) reads `ref` of the repo at `root` without a
-    refusal while the running build does not: the repo moved ahead of the engine (a key, a section, a flow field this
-    build predates), which is not the repo's mistake and is put right by a deploy. It asks the code, never reads the
-    error's words, so it holds for any change the factory makes to what it reads. False when nothing can be said (no
-    deploy source, none on disk, a source already at this build's commit, the check failing). A read of our own code:
-    the activity that asks it bounds how long."""
+@dataclass(frozen=True)
+class SourceRead:
+    """The deploy source's code reads a repo's settings that the running build refuses. `ci`: the fields of the policy
+    CI's verdict on a commit depends on, as that code maps the repo's `[ci]` (`merge_settings.ci_fields`); None when it
+    could not say them, and `ci_problem` says why. That the code reads the repo never rests on `ci`."""
+    ci: dict[str, Any] | None = None
+    ci_problem: str = ""
+
+
+def _said_ci(stdout: str) -> SourceRead:
+    """What READS_CODE printed after its read (its last line): the CI fields, or why there are none. Never raises."""
+    try:
+        got = json.loads(stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return SourceRead(None, "the deploy source's code printed no CI settings")
+    ci = got.get("ci") if isinstance(got, dict) else None
+    if isinstance(ci, dict):
+        return SourceRead(ci)
+    problem = got.get("problem") if isinstance(got, dict) else None
+    return SourceRead(None, str(problem or "the deploy source's code printed no CI settings"))
+
+
+def source_reads(root: Path, ref: str) -> SourceRead | None:
+    """What the deploy source's code (what a deploy would build) reads of `ref` of the repo at `root`, when it reads it
+    without a refusal while the running build does not: the repo moved ahead of the engine (a key, a section, a flow
+    field this build predates), which is not the repo's mistake and is put right by a deploy. The one runner of the
+    source's code. Whether it reads is its exit code alone (`load_ref` and `at_ref`): it asks the code, never reads the
+    error's words, so it holds for any change the factory makes to what it reads; the CI fields it says after are
+    optional (`SourceRead.ci`). None when nothing can be said (no deploy source, none on disk, a source already at this
+    build's commit, the check failing). A read of our own code: the activity that asks it bounds how long."""
     try:
         source = deploy_source()
     except enginesource.SourceError:
-        return False
+        return None
     plugin = source.root / "plugins" / "factory"
     if not (plugin / "sfactory").is_dir():
-        return False
+        return None
     build = current_build()
     try:
         if build and build_commit(build) == source.head():
-            return False  # the engine already runs that very commit: a refusal is the repo's own
+            return None  # the engine already runs that very commit: a refusal is the repo's own
     except OSError:
         pass
     try:
         done = subprocess.run([sys.executable, "-c", READS_CODE, str(plugin), str(root), ref],
                               capture_output=True, text=True)
     except OSError:
-        return False
-    return done.returncode == 0
+        return None
+    if done.returncode != 0:
+        return None
+    return _said_ci(done.stdout)
+
+
+def newer_reads(root: Path, ref: str) -> bool:
+    """True when the deploy source's code reads `ref` of the repo at `root` and the running build does not: the repo
+    moved ahead of the engine (`source_reads`)."""
+    return source_reads(root, ref) is not None
 
 
 def deploy_source_config() -> enginesource.Config:
@@ -671,8 +709,35 @@ def service_env() -> dict:
 
 
 def worker_log(build: str) -> Path:
-    """A build's worker log: it lives and goes with its build (retire deletes it)."""
+    """A build's worker log: it lives with its build; retire keeps it in logs/retired/ (`keep_worker_log`)."""
     return SHARE / "logs" / f"worker-{build}.log"
+
+
+def retired_logs() -> Path:
+    return SHARE / "logs" / "retired"
+
+
+def keep_worker_log(build: str) -> None:
+    """A retired build's worker log moves to logs/retired/: the next stall can be read."""
+    log = worker_log(build)
+    if log.is_file():
+        retired_logs().mkdir(parents=True, exist_ok=True)
+        os.replace(log, retired_logs() / log.name)
+
+
+def prune_retired_logs(retention_days: int) -> list[str]:
+    """Remove retired worker logs older than the run-log retention (`EngineSettings.retention_days`, by the file's
+    modification time); the upkeep pass calls it. The names removed."""
+    folder = retired_logs()
+    if not folder.is_dir():
+        return []
+    cutoff = time.time() - retention_days * 86400
+    gone = []
+    for old in sorted(folder.glob("worker-*.log")):
+        if old.stat().st_mtime < cutoff:
+            old.unlink(missing_ok=True)
+            gone.append(old.name)
+    return gone
 
 
 def stop_allowance() -> int:
@@ -823,9 +888,10 @@ def _service_present(build: str) -> bool:
 
 
 def retire(python: Path, keep: str) -> list[str]:
-    """Stop and delete builds other than `keep` that the server calls drained and nothing open is pinned to, with their
-    worker logs. Each is read once (`drained`): one not drained yet stays, idle, until an upgrade that finds it
-    drained (`factory engine status` and the System page say which are kept)."""
+    """Stop and delete builds other than `keep` that the server calls drained and nothing open is pinned to; their worker
+    logs move to logs/retired/ (pruned at the run-log retention). Each is read once (`drained`): one not drained yet
+    stays, idle, until an upgrade that finds it drained (`factory engine status` and the System page say which are
+    kept)."""
     old = [b for b in installed_builds() if b != keep]
     if not old:
         return []
@@ -842,7 +908,7 @@ def retire(python: Path, keep: str) -> list[str]:
         if verdict["may_stop"]:
             stop_worker(build)
             shutil.rmtree(BUILDS / build, ignore_errors=True)
-            worker_log(build).unlink(missing_ok=True)
+            keep_worker_log(build)
             out.append(f"retired build {build} (drained)")
         else:
             out.append(f"build {build} kept: {verdict['said']}; it is retired at an upgrade after that")

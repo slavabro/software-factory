@@ -109,6 +109,7 @@ class Committed:
     processes: dict[str, dict[str, Any]] = field(default_factory=dict)  # flow id → the flow as merged
     problem: Problem | None = None
     waited: frozenset[str] = frozenset()  # the events a step of its flows may wait on (flow.events_waited)
+    source_ci: install.SourceRead | None = None  # a repo this build refuses and the deploy source reads: its [ci] as that code read it
 
 
 # checkout → (its commit and the deploy source's, the read): a commit never changes, and only a checkout's latest is
@@ -166,8 +167,8 @@ def _read_committed(root: Path, name: str, ref: str, missing: int) -> Committed:
     try:
         cfg = config.load_ref(root, ref)
     except Exception as e:  # noqa: BLE001 — a refused key, a TOML syntax error: the reader's own words
-        if install.newer_reads(root, ref):
-            return Committed(root, name, ref, problem=behind(str(e)))
+        if (ahead := install.source_reads(root, ref)) is not None:
+            return Committed(root, name, ref, problem=behind(str(e)), source_ci=ahead)
         return Committed(root, name, ref, problem=Problem(
             "settings", "its settings are refused", str(e)[:400],
             f"Fix {config.CONFIG_NAME} on its default branch in a PR to {name}: `factory config` in its checkout "
@@ -178,8 +179,8 @@ def _read_committed(root: Path, name: str, ref: str, missing: int) -> Committed:
             processes = dict(project.processes)
             waited = frozenset(flow.events_waited(project))
     except Exception as e:  # noqa: BLE001 — a broken SDLC folder
-        if install.newer_reads(root, ref):
-            return Committed(root, cfg.project, ref, problem=behind(str(e)))
+        if (ahead := install.source_reads(root, ref)) is not None:
+            return Committed(root, cfg.project, ref, problem=behind(str(e)), source_ci=ahead)
         return Committed(root, cfg.project, ref, problem=Problem(
             "flows", "its flows can't be read", str(e)[:400],
             f"Fix {cfg.sdlc.dir}/ on its default branch in a PR to {cfg.project}: `factory sdlc check` in its checkout "
